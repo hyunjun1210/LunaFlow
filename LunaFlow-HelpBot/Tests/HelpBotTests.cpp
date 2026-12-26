@@ -69,6 +69,10 @@ static void RankingTests(){
     Check(BestTopic(topics,"Unity로 가져가는 법 알려줘")=="unity","Unity question finds the export guide");
     Check(BestTopic(topics,"모션캡처 어떻게 해")=="mocap","Motion capture question finds webcam capture");
     Check(BestTopic(topics,"how do I auto rig")=="autorig","English auto-rig question finds the rigging topic");
+    Check(BestTopic(topics,"팔하고 몸통이 날개처럼 늘어나요")=="autorig","Torso stretching finds the rig check and refit actions");
+    Check(BestTopic(topics,"Ctrl+F 장면 검색")=="workspace","Scene search has a keyboard guide");
+    Check(BestTopic(topics,"GLB 파일 끌어놓기")=="character","Dropping a model finds the import options");
+    Check(BestTopic(topics,"미리보기 편집 화면")=="workspace","Preview question finds the two views");
     Check(BestTopic(topics,"파티클 불꽃 효과 만들기")=="vfx","VFX question finds the effects topic");
     Check(BestTopic(topics,"프로젝트 저장하는 법")=="save","Save question finds the save topic");
     Check(RankHelpTopics(topics,"zzqx qwvb").empty(),"Nonsense matches nothing");
@@ -154,7 +158,7 @@ struct EditorAppTestAccess {
     static void NewChat(EditorApp& app){app.NewHelpConversation();}
     static void Stop(EditorApp& app){app.StopHelpBot();}
     static Json Context(const EditorApp& app){return app.HelpAppContext();}
-    static void Workspace(EditorApp& app,int workspace){app.SelectWorkspace(workspace);}
+    static void Workspace(EditorApp& app,int workspace){app.SelectTarget(static_cast<EditorApp::Target>(workspace));}
     // Simulates a submitted Copilot Studio question without starting the worker process.
     static Json Pretend(EditorApp& app,const std::string& question){
         auto& s=app.helpBot_;s.mode=0;

@@ -1,5 +1,8 @@
 #include "Rendering/RendererDX11.h"
 #include "Core/Particles.h"
+#include "Core/AutoRig.h"
+#include "Core/RigFit.h"
+#include "Core/SceneAssembly.h"
 #include <d3dcompiler.h>
 #include <wincodec.h>
 #include <algorithm>
@@ -96,7 +99,7 @@ void RendererDX11::Initialize(ID3D11Device* d,ID3D11DeviceContext* c,const std::
     Check(d->CreateInputLayout(elements,6,vertex->GetBufferPointer(),vertex->GetBufferSize(),&layout_),"Create input layout");
     D3D11_BUFFER_DESC cb{}; cb.ByteWidth=sizeof(Constants); cb.Usage=D3D11_USAGE_DEFAULT; cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
     Check(d->CreateBuffer(&cb,nullptr,&constants_),"Create skin constant buffer");
-    D3D11_RASTERIZER_DESC raster{}; raster.FillMode=D3D11_FILL_SOLID; raster.CullMode=D3D11_CULL_NONE; raster.DepthClipEnable=TRUE;
+    D3D11_RASTERIZER_DESC raster{}; raster.FillMode=D3D11_FILL_SOLID; raster.CullMode=D3D11_CULL_NONE; raster.DepthClipEnable=TRUE;raster.MultisampleEnable=TRUE;
     Check(d->CreateRasterizerState(&raster,&solid_),"Create solid rasterizer"); raster.FillMode=D3D11_FILL_WIREFRAME;
     Check(d->CreateRasterizerState(&raster,&wire_),"Create wire rasterizer");
     D3D11_DEPTH_STENCIL_DESC depth{}; depth.DepthEnable=TRUE; depth.DepthWriteMask=D3D11_DEPTH_WRITE_MASK_ALL; depth.DepthFunc=D3D11_COMPARISON_LESS_EQUAL;
@@ -117,9 +120,28 @@ void RendererDX11::Initialize(ID3D11Device* d,ID3D11DeviceContext* c,const std::
     Check(d->CreateBlendState(&blend,&alpha_),"Create particle alpha blend state");
     const uint8_t white[4]={255,255,255,255}; white_=MakeTexture(d,white,1,1);
 }
+// Display-only material study for the original untextured gray character.
+// Keep the asset, FBX/Unity materials and any user-supplied textures intact.
+static XMFLOAT4 CostumeColor(std::string_view part) {
+    if(part=="Tube001" || part=="Box001")return {.99f,.776f,.639f,1};
+    if(part=="Sphere001" || part=="Box015")return {.105f,.084f,.105f,1};
+    if(part=="Object001" || part=="Object002" || part=="Object003")return {.126f,.093f,.105f,1};
+    if(part=="Plane003" || part=="Box011" || part=="Box004")return {.253f,.675f,.628f,1};
+    if(part=="Box002" || part=="Object004")return {.163f,.422f,.442f,1};
+    if(part=="Plane004")return {.572f,.841f,.748f,1};
+    if(part=="Box003" || part=="Box005" || part=="Box014" || part=="Box012")return {.992f,.918f,.732f,1};
+    if(part=="Box006" || part=="Box013" || part=="Box007" || part=="Box016")return {1,.675f,.282f,1};
+    if(part=="Box010")return {1,.475f,.372f,1};
+    return {.294f,.199f,.194f,1};
+}
+
 void RendererDX11::SetModel(const ModelAsset& model) {
     std::vector<GpuMesh> meshes; std::vector<ComPtr<ID3D11ShaderResourceView>> textures; std::vector<std::string> warnings;
     const Pose bind=EvaluatePose(model.skeleton,nullptr,0);
+    std::vector<size_t> influences(bind.global.size());
+    std::vector<bool> costume(model.objects.size());
+    for(size_t i=0;i<costume.size();++i)costume[i]=HasDefaultRig(model,static_cast<int>(i));
+    bool studio=false;
     XMFLOAT3 minimum{FLT_MAX,FLT_MAX,FLT_MAX},maximum{-FLT_MAX,-FLT_MAX,-FLT_MAX};
     for (const auto& m:model.meshes) {
         if (m.vertices.empty() || m.indices.empty()) throw std::runtime_error("Cannot upload an empty mesh.");
@@ -127,11 +149,32 @@ void RendererDX11::SetModel(const ModelAsset& model) {
         desc.ByteWidth=static_cast<UINT>(m.vertices.size()*sizeof(Vertex)); D3D11_SUBRESOURCE_DATA data{}; data.pSysMem=m.vertices.data();
         Check(device_->CreateBuffer(&desc,&data,&gpu.vertices),"Upload vertices");
         desc.ByteWidth=static_cast<UINT>(m.indices.size()*sizeof(uint32_t)); desc.BindFlags=D3D11_BIND_INDEX_BUFFER; data.pSysMem=m.indices.data();
-        Check(device_->CreateBuffer(&desc,&data,&gpu.indices),"Upload indices"); gpu.count=static_cast<UINT>(m.indices.size()); meshes.push_back(gpu);
+        Check(device_->CreateBuffer(&desc,&data,&gpu.indices),"Upload indices"); gpu.count=static_cast<UINT>(m.indices.size());
+        const int owner=m.skin.empty()?-1:ObjectForBone(model,m.skin.front().bone);
+        if(owner>=0&&costume.at(owner)){
+            const auto& material=model.materials.at(m.material);
+            const auto& c=material.baseColor;
+            if(material.texturePath.empty()&&material.textureBytes.empty()&&material.textureRGBA.empty()&&
+               c.x==.5f&&c.y==.5f&&c.z==.5f&&c.w==1.f){
+                const auto part=RigFit::PartName(m.name);
+                gpu.studioColor=CostumeColor(part);gpu.eyes=part=="Sphere001";studio=true;
+                if(gpu.eyes){
+                    XMVECTOR lo=XMLoadFloat3(&m.vertices.front().position),hi=lo;
+                    for(const auto& v:m.vertices){
+                        const auto p=XMLoadFloat3(&v.position);
+                        lo=XMVectorMin(lo,p);hi=XMVectorMax(hi,p);
+                    }
+                    const auto center=(lo+hi)*.5f;
+                    gpu.studioColor={XMVectorGetX(center),XMVectorGetY(center),std::max(.001f,XMVectorGetY(hi-lo)/.30f),1};
+                }
+            }
+        }
+        meshes.push_back(gpu);
         for (const auto& v:m.vertices) {
             XMVECTOR pos=XMVectorZero();
             for (size_t j=0;j<4;++j) if (v.weights[j]>0) {
                 const auto& b=m.skin.at(v.joints[j]);
+                ++influences.at(b.bone);
                 const XMMATRIX matrix=XMLoadFloat4x4(&b.inverseBind)*XMLoadFloat4x4(&bind.global.at(b.bone));
                 pos+=XMVector3TransformCoord(XMLoadFloat3(&v.position),matrix)*v.weights[j];
             }
@@ -146,6 +189,7 @@ void RendererDX11::SetModel(const ModelAsset& model) {
     }
     if (meshes.empty()) { minimum={-1,0,-1}; maximum={1,2,1}; }
     meshes_=std::move(meshes); textures_=std::move(textures); warnings_=std::move(warnings); boundsMin_=minimum; boundsMax_=maximum;
+    influences_=std::move(influences);hasStudioColors_=studio;
 }
 void RendererDX11::UpdateBounds(const ModelAsset& model,const Pose& pose) {
     if(model.meshes.empty()){boundsMin_={-1,0,-1};boundsMax_={1,2,1};return;}
@@ -161,7 +205,8 @@ void RendererDX11::FitCamera(PreviewCamera& camera) const {
     camera.sceneRadius=std::max(XMVectorGetX(XMVector3Length(XMLoadFloat3(&boundsMax_)-XMLoadFloat3(&boundsMin_)))*.5f,.01f);
     const float aspect=height_?static_cast<float>(width_)/height_:1;
     const float halfFov=std::min(XMConvertToRadians(21),std::atan(std::tan(XMConvertToRadians(21))*aspect));
-    camera.distance=camera.sceneRadius/std::sin(halfFov)*1.15f; camera.yaw=.35f; camera.pitch=.12f;
+    camera.distance=camera.sceneRadius/std::sin(halfFov)*(hasStudioColors_?1.015f:1.15f);
+    camera.yaw=hasStudioColors_?.25f:.35f;camera.pitch=.12f;
 }
 void RendererDX11::Resize(unsigned width,unsigned height) {
     width=std::clamp(width,1u,8192u); height=std::clamp(height,1u,8192u);
@@ -171,12 +216,22 @@ void RendererDX11::Resize(unsigned width,unsigned height) {
     D3D11_TEXTURE2D_DESC desc{}; desc.Width=width; desc.Height=height; desc.MipLevels=1; desc.ArraySize=1;
     desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.SampleDesc.Count=1; desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
     Check(device_->CreateTexture2D(&desc,nullptr,&color),"Create viewport color texture");
-    Check(device_->CreateRenderTargetView(color.Get(),nullptr,&rtv),"Create viewport render target");
+    // Resolve to the single-sample texture used by ImGui and screenshots.
+    // Leave enough headroom for oversized viewport captures.
+    ComPtr<ID3D11Texture2D> multisample;
+    UINT rgba=0,z=0;
+    if(width*height<=4096u*2160u&&
+       SUCCEEDED(device_->CheckMultisampleQualityLevels(desc.Format,4,&rgba))&&rgba&&
+       SUCCEEDED(device_->CheckMultisampleQualityLevels(DXGI_FORMAT_D24_UNORM_S8_UINT,4,&z))&&z){
+        auto ms=desc;ms.SampleDesc.Count=4;ms.BindFlags=D3D11_BIND_RENDER_TARGET;
+        if(SUCCEEDED(device_->CreateTexture2D(&ms,nullptr,&multisample)))desc.SampleDesc.Count=4;
+    }
+    Check(device_->CreateRenderTargetView(multisample?multisample.Get():color.Get(),nullptr,&rtv),"Create viewport render target");
     Check(device_->CreateShaderResourceView(color.Get(),nullptr,&srv),"Create viewport image");
     desc.Format=DXGI_FORMAT_D24_UNORM_S8_UINT; desc.BindFlags=D3D11_BIND_DEPTH_STENCIL;
     Check(device_->CreateTexture2D(&desc,nullptr,&depth),"Create viewport depth texture");
     Check(device_->CreateDepthStencilView(depth.Get(),nullptr,&dsv),"Create viewport depth view");
-    color_=color; depth_=depth; rtv_=rtv; colorSRV_=srv; dsv_=dsv; width_=width; height_=height;
+    color_=color;multisample_=multisample;depth_=depth;rtv_=rtv;colorSRV_=srv;dsv_=dsv;width_=width;height_=height;
 }
 void RendererDX11::Draw(const MeshData& mesh,const GpuMesh& gpu,const Pose& pose,Constants& cb) {
     if (mesh.skin.size()>MaxSkinBones) throw std::runtime_error("Skin palette exceeds the GPU limit.");
@@ -273,7 +328,7 @@ void RendererDX11::Render(const ModelAsset& model,const Pose& pose,const Preview
     if (!width_ || !height_) return;
     ID3D11ShaderResourceView* empty=nullptr; context_->PSSetShaderResources(0,1,&empty);
     ID3D11RenderTargetView* target=rtv_.Get(); context_->OMSetRenderTargets(1,&target,dsv_.Get());
-    const float background[]={.053f,.067f,.095f,1}; context_->ClearRenderTargetView(target,background); context_->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
+    const float background[]={.182f,.207f,.236f,1}; context_->ClearRenderTargetView(target,background); context_->ClearDepthStencilView(dsv_.Get(),D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,1,0);
     D3D11_VIEWPORT viewport{0,0,static_cast<float>(width_),static_cast<float>(height_),0,1}; context_->RSSetViewports(1,&viewport);
     context_->IASetInputLayout(layout_.Get()); context_->VSSetShader(vs_.Get(),nullptr,0); context_->PSSetShader(ps_.Get(),nullptr,0);
     context_->GSSetShader(nullptr,nullptr,0); context_->HSSetShader(nullptr,nullptr,0); context_->DSSetShader(nullptr,nullptr,0);
@@ -282,10 +337,21 @@ void RendererDX11::Render(const ModelAsset& model,const Pose& pose,const Preview
     context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffff); context_->OMSetDepthStencilState(depthState_.Get(),0);
     context_->RSSetState(options.wireframe?wire_.Get():solid_.Get());
     Constants cb{}; XMStoreFloat4x4(&cb.viewProjection,camera.View()*camera.Projection(static_cast<float>(width_)/height_));
+    const auto inverseView=XMMatrixInverse(nullptr,camera.View());
+    XMStoreFloat4(&cb.eye,camera.orthographic?-inverseView.r[2]:inverseView.r[3]);
+    const bool weights=options.weights&&options.selectedBone>=0;
     for (size_t i=0;i<model.meshes.size();++i) {
         const auto& mesh=model.meshes[i]; const auto& m=model.materials.at(mesh.material); cb.color=m.baseColor;
         auto* tex=textures_.at(mesh.material).Get(); cb.options={tex?1.0f:0.0f,0,0,0}; if (!tex) tex=white_.Get();
-        context_->PSSetShaderResources(0,1,&tex); Draw(mesh,meshes_.at(i),pose,cb);
+        const auto& gpu=meshes_.at(i);
+        if(weights){
+            cb.options.w=-1;
+            for(size_t j=0;j<mesh.skin.size();++j)
+                if(mesh.skin[j].bone==static_cast<uint32_t>(options.selectedBone))cb.options.w=static_cast<float>(j+1);
+        }else if(options.studio&&gpu.studioColor.w>0){
+            cb.color=gpu.studioColor;cb.options.z=gpu.eyes?2.f:0.f;
+        }
+        context_->PSSetShaderResources(0,1,&tex);Draw(mesh,gpu,pose,cb);
     }
     auto line=[](std::vector<Vertex>& v,XMFLOAT3 a,XMFLOAT3 b) { Vertex x,y; x.position=a; y.position=b; x.weights[0]=y.weights[0]=1; v.push_back(x); v.push_back(y); };
     context_->RSSetState(solid_.Get());
@@ -294,16 +360,43 @@ void RendererDX11::Render(const ModelAsset& model,const Pose& pose,const Preview
         const float y=-.002f*camera.sceneRadius;
         const float centerX=std::floor(camera.target.x/step)*step,centerZ=std::floor(camera.target.z/step)*step;
         for (int i=-20;i<=20;++i) { const float f=i*step; line(lines,{centerX-extent,y,centerZ+f},{centerX+extent,y,centerZ+f}); line(lines,{centerX+f,y,centerZ-extent},{centerX+f,y,centerZ+extent}); }
-        cb.color={.14f,.18f,.24f,1}; DrawLines(lines,cb);
-        lines.clear(); line(lines,{-extent,y,0},{extent,y,0}); cb.color={.40f,.20f,.27f,1}; DrawLines(lines,cb);
-        lines.clear(); line(lines,{0,y,-extent},{0,y,extent}); cb.color={.20f,.36f,.39f,1}; DrawLines(lines,cb);
+        cb.color={.237f,.266f,.295f,1}; DrawLines(lines,cb);
+        lines.clear(); line(lines,{-extent,y,0},{extent,y,0}); cb.color={.42f,.278f,.282f,1}; DrawLines(lines,cb);
+        lines.clear(); line(lines,{0,y,-extent},{0,y,extent}); cb.color={.234f,.37f,.339f,1}; DrawLines(lines,cb);
+    }
+    // Shadow at each foot, fading with its height above the floor. The
+    // studio overlay never writes depth over particles or wireframe views.
+    if(hasStudioColors_&&options.studio&&!options.wireframe&&camera.pitch>=0){
+        context_->OMSetBlendState(alpha_.Get(),nullptr,0xffffffff);
+        context_->OMSetDepthStencilState(effectDepthState_.Get(),0);
+        std::vector<Vertex> shadows;
+        for(size_t i=0;i<model.skeleton.bones.size();++i){
+            const auto& b=model.skeleton.bones[i];
+            if(RigFit::PartName(b.name)!="LeftFoot"&&RigFit::PartName(b.name)!="RightFoot")continue;
+            const auto& m=pose.global[i];
+            const float scale=std::max(.01f,XMVectorGetX(XMVector3Length(XMLoadFloat3(&b.bindLocal.translation)))/.294f);
+            const float lift=std::max(0.f,m._42/scale-.31f);
+            const float opacity=.56f*std::clamp(1.f-lift*1.65f,0.f,1.f);
+            if(opacity<=0)continue;
+            const float radius=scale*(.43f+lift*.4f);
+            for(auto uv:{XMFLOAT2{0,0},XMFLOAT2{1,0},XMFLOAT2{1,1},XMFLOAT2{0,0},XMFLOAT2{1,1},XMFLOAT2{0,1}}){
+                Vertex v;v.weights[0]=1;v.uv=uv;v.color.w=opacity;
+                v.position={m._41+(uv.x*2-1)*radius,.002f*scale,m._43+(uv.y*2-1)*radius*1.4f-.105f*scale};
+                shadows.push_back(v);
+            }
+        }
+        cb.color={.035f,.05f,.065f,1};
+        DrawLines(shadows,cb,D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST,true);
+        context_->OMSetBlendState(blend_.Get(),nullptr,0xffffffff);
+        context_->OMSetDepthStencilState(depthState_.Get(),0);
     }
     if (options.skeleton) {
         context_->OMSetDepthStencilState(overlayState_.Get(),0); std::vector<Vertex> lines,selected;
         for (size_t i=0;i<model.skeleton.bones.size();++i) {
             const auto& m=pose.global[i]; const XMFLOAT3 b{m._41,m._42,m._43};
             const int parent=model.skeleton.bones[i].parent;
-            if (parent>=0) {
+            if (parent>=0&&(!hasStudioColors_||static_cast<int>(i)==options.selectedBone||
+                (WeightedVertices(parent)>0&&WeightedVertices(static_cast<int>(i))>0))) {
                 const auto& p=pose.global[parent]; line(static_cast<int>(i)==options.selectedBone?selected:lines,{p._41,p._42,p._43},b);
             }
             if (static_cast<int>(i)==options.selectedBone) {
@@ -316,6 +409,7 @@ void RendererDX11::Render(const ModelAsset& model,const Pose& pose,const Preview
     DrawEffects(model,pose,camera,options,cb);
     context_->PSSetShaderResources(0,1,&empty);
     context_->OMSetRenderTargets(0,nullptr,nullptr);
+    if(multisample_)context_->ResolveSubresource(color_.Get(),0,multisample_.Get(),0,DXGI_FORMAT_R8G8B8A8_UNORM);
 }
 void RendererDX11::SaveScreenshot(const std::filesystem::path& path) const {
     if (!color_) throw std::runtime_error("No viewport image to save.");

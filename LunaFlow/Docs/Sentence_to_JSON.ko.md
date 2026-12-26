@@ -9,9 +9,9 @@ LunaFlow에서 사용자가 입력한 **한 문장**이 어떻게 분석되어 *
 
 | 입력창 | 분석기 | 결과 JSON | 장면 변경 |
 |---|---|---|---|
-| 애니메이션 탭 **AI 대화** | Copilot Studio 애니메이션 에이전트(LLM) | `lunaflow.agent.request` → `lunaflow.edit.plan` | 검증 후 단계별 실행 |
-| VFX 탭 **VFX AI** · Copilot 모드 | Copilot Studio VFX 에이전트(LLM) | 같은 형식 + `agentId: lunaflow.vfx`, 허용 명령 4개 | 검증 후 단계별 실행 |
-| VFX 탭 **VFX AI** · 로컬 모드 | LunaFlow 내장 규칙 파서(키워드 + 정규식) | 파티클 효과 데이터(`EffectData`) | 즉시 1개 효과 추가 |
+| 편집 화면 **동작 요청** | Copilot Studio 애니메이션 에이전트(LLM) | `lunaflow.agent.request` → `lunaflow.edit.plan` | 검증 후 단계별 실행 |
+| 효과 목록 **VFX AI** · Copilot 모드 | Copilot Studio VFX 에이전트(LLM) | 같은 형식 + `agentId: lunaflow.vfx`, 허용 명령 4개 | 검증 후 단계별 실행 |
+| 효과 목록 **VFX AI** · 로컬 모드 | LunaFlow 내장 규칙 파서(키워드 + 정규식) | 파티클 효과 데이터(`EffectData`) | 즉시 1개 효과 추가 |
 | **LunaFlow 도우미** (Shift+F1) | 내장 설명서 순위 또는 도우미 에이전트 | `lunaflow.help.request` → 답변 텍스트 | 없음 |
 
 핵심 원칙은 **"해석은 LLM, 결정은 LunaFlow"**다.

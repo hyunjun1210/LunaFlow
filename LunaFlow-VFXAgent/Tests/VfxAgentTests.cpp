@@ -114,7 +114,7 @@ static void CoreTests(){
 }
 namespace LunaFlow {
 struct EditorAppTestAccess {
-    static void Workspace(EditorApp& app,int workspace){app.SelectWorkspace(workspace);}
+    static void Workspace(EditorApp& app,int workspace){app.SelectTarget(static_cast<EditorApp::Target>(workspace));}
     static void BeginVfx(EditorApp& app){
         app.selectedBone_=9;
         auto request=VfxAgentRequest(EditSceneContext(app.model_,app.selectedClip_,9,-1,0,app.agent_.Draft(app.model_,app.Clip(),"Blue magic")),app.vfxAgent_);
@@ -168,7 +168,7 @@ static void UiTests(){
                 found=true;
                 if(stable)Check(window->DC.CursorMaxPos.y<=window->InnerRect.Max.y+.5f&&window->ScrollMax.y<.5f,"VFX composer and stop/send controls fit in the panel");
             }
-            Check(found,"VFX workspace renders its dedicated agent panel");
+            Check(found,"Effect selection opens the dedicated agent panel");
         };
         EditorAppTestAccess::Workspace(app,2);EditorAppTestAccess::SeedInputs(app);
         for(float dpi:{1.0f,1.25f,1.5f,2.0f}){
@@ -183,7 +183,7 @@ static void UiTests(){
         const auto animationMessages=EditorAppTestAccess::AnimationMessages(app);
         EditorAppTestAccess::BeginVfx(app);
         EditorAppTestAccess::Workspace(app,1);EditorAppTestAccess::Next(app);
-        Check(EditorAppTestAccess::Effects(app)==1&&EditorAppTestAccess::Running(app),"VFX step executes after switching to the animation workspace");
+        Check(EditorAppTestAccess::Effects(app)==1&&EditorAppTestAccess::Running(app),"VFX step executes after returning to joint editing");
         EditorAppTestAccess::Next(app);
         Check(!EditorAppTestAccess::Running(app)&&EditorAppTestAccess::VfxMessages(app)==2,"VFX completion returns to the captured conversation");
         Check(EditorAppTestAccess::AnimationMessages(app)==animationMessages,"VFX responses never leak into animation chat");

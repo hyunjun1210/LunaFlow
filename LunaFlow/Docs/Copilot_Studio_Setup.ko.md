@@ -11,7 +11,7 @@
 
 제공된 연결 주소를 로컬 설정에 보관하고 SDK 1.9.205 연결 테스트를 준비했다.
 같은 조직의 Entra 공용 네이티브 앱 등록과 사용자 로그인으로 실제 연결을 확인했다.
-LunaFlow 오른쪽 AI 대화에서 현재 장면을 보내고 계획을 단계별로 적용하는 기능도 연결했다.
+LunaFlow 편집 화면 오른쪽 동작 요청에서 현재 장면을 보내고 계획을 단계별로 적용하는 기능도 연결했다.
 현재 SDK 요청에는 계획 출력 규격을 함께 전달하므로 `PlanLunaFlowEdit` 워크플로를 별도로 만들지 않아도 편집 계획을 받을 수 있다.
 **[새 환경 연결 테스트 절차](../../agent_service/copilot_client/README.ko.md)**를 먼저 따른다.
 아래 1~6절은 기존 표준 환경의 Prompt/Topics/Direct Line 구성 참고이며 현재 선택한 새 환경 UI에 그대로 적용하지 않는다.
@@ -178,8 +178,8 @@ LLM이 뼈 키를 숫자로 내놓을 수 있다는 사실과, 그 결과가 자
 
 | 에이전트 | 쓰는 곳 | 응답 | 설정 파일 | 만드는 법 |
 |---|---|---|---|---|
-| 애니메이션 (`LunaFlow Director`) | 오른쪽 AI 대화 | 편집 계획 JSON | `agent_service/copilot_client/settings.local.json` | 이 문서와 [연결 테스트](../../agent_service/copilot_client/README.ko.md) |
-| VFX 전용 | VFX 탭의 VFX AI (Copilot 모드) | 파티클 명령만 허용된 편집 계획 JSON | `LunaFlow-VFXAgent/settings.local.json` | [VFX 에이전트 설정](../../LunaFlow-VFXAgent/SETUP.ko.md) |
+| 애니메이션 (`LunaFlow Director`) | 편집 화면 오른쪽 동작 요청 | 편집 계획 JSON | `agent_service/copilot_client/settings.local.json` | 이 문서와 [연결 테스트](../../agent_service/copilot_client/README.ko.md) |
+| VFX 전용 | 효과 목록의 VFX AI (Copilot 모드) | 파티클 명령만 허용된 편집 계획 JSON | `LunaFlow-VFXAgent/settings.local.json` | [VFX 에이전트 설정](../../LunaFlow-VFXAgent/SETUP.ko.md) |
 | 사용 도우미 (`LunaFlow Helper`) | LunaFlow 도우미 창 (Shift+F1, Copilot 모드) | 사용법 텍스트 답변, 장면 편집 없음 | `LunaFlow-HelpBot/settings.local.json` | [도우미 에이전트 설정](../../LunaFlow-HelpBot/SETUP.ko.md) |
 
 세 에이전트는 설정과 대화 기록이 분리되어 있다. 도우미는 애니메이션 에이전트와 같은 Microsoft 로그인 캐시를 쓰므로 추가 로그인이 거의 없고,

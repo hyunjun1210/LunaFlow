@@ -36,6 +36,9 @@ namespace LunaFlow.Editor
             model.animationType = ModelImporterAnimationType.Generic;
             model.avatarSetup = ModelImporterAvatarSetup.CreateFromThisModel;
             model.importAnimation = true; model.resampleCurves = true;
+            // These samples are already baked by the editor. Additional key
+            // reduction shifts held wrists and feet on short, stylized limbs.
+            model.animationCompression = ModelImporterAnimationCompression.Off;
             model.globalScale = 1; model.useFileScale = true; model.preserveHierarchy = true;
         }
         private void OnPreprocessAnimation()

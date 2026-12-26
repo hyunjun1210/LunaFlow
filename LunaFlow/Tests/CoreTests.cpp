@@ -13,6 +13,9 @@
 #include "AgentBridge/CopilotProcess.h"
 #include "Core/MotionRetarget.h"
 #include "Core/AutoRig.h"
+#include "Core/RigFit.h"
+#include "Core/LimbIK.h"
+#include "Core/HumanoidMap.h"
 #include <thread>
 #include <assimp/Importer.hpp>
 #include <assimp/config.h>
@@ -223,8 +226,8 @@ static void TestEditorFeatures(const std::filesystem::path& out) {
     for(size_t i=0;i<scene.clips.size();++i)SamePose(EvaluatePose(scene.skeleton,&scene.clips[i],.5),EvaluatePose(restored.model.skeleton,&restored.model.clips[i],.5));
     Json bad;{std::ifstream f(out/L"작업.lunaflow");f>>bad;}bad["scene"]["meshes"][0]["indices"][0]=999999;
     {std::ofstream f(out/"bad-project.json");f<<bad.dump();}Throws([&]{LoadProject(out/"bad-project.json");},"Broken project mesh rejected");
-    EditorSettings settings;settings.korean=false;settings.vsync=false;settings.frameLimit=240;settings.bakeFps=120;
-    SaveSettings(out/"preferences.json",settings);auto saved=LoadSettings(out/"preferences.json");Require(!saved.korean&&!saved.vsync&&saved.frameLimit==240&&saved.bakeFps==120,"Language and frame preferences persist");
+    EditorSettings settings;settings.korean=false;settings.vsync=false;settings.limbIK=false;settings.frameLimit=240;settings.bakeFps=120;
+    SaveSettings(out/"preferences.json",settings);auto saved=LoadSettings(out/"preferences.json");Require(!saved.korean&&!saved.vsync&&!saved.limbIK&&saved.frameLimit==240&&saved.bakeFps==120,"Language and frame preferences persist");
     const auto view=XMMatrixLookAtLH(XMVectorSet(0,.5f,-3,1),XMVectorSet(0,.5f,0,1),XMVectorSet(0,1,0,0));
     const auto vp=view*XMMatrixPerspectiveFovLH(XM_PIDIV4,4.0f/3,.01f,100);
     const auto center=ProjectPoint({0,.5f,0},vp,800,600);Near(center.pixel.x,400,1e-4,"Projection x");Near(center.pixel.y,300,1e-4,"Projection y");
@@ -340,6 +343,35 @@ static void TestEditPlansAndProportions(){
     auto source=MakeDemoScene();ProportionSettings fk;fk.handIK=false;fk.footIK=false;fk.balance=false;fk.fps=8;
     auto same=AdaptMotion(source.skeleton,source.clips[0],source.skeleton,fk);
     for(double t:{0.0,.5,1.0,1.5,2.0,3.0})SamePose(EvaluatePose(source.skeleton,&source.clips[0],t),EvaluatePose(source.skeleton,&same.clip,t));
+    {
+        auto turned=source.skeleton;
+        turned.bones.front().bindLocal.rotation=QuaternionFromDegrees({0,180,0});
+        auto swing=NewClip("Facing calibration",1);
+        for(int id:{0,7,8}){
+            auto t=source.skeleton.bones[id].bindLocal;
+            SetTransformKey(swing,id,0,t);
+            if(id==0)t.translation.z=-.75f;
+            else t.rotation=QuaternionFromDegrees({id==7?55.f:22.f,0,0});
+            SetTransformKey(swing,id,1,t);
+        }
+        auto settings=fk;settings.handIK=true;
+        const auto transfer=AdaptMotion(source.skeleton,swing,turned,settings);
+        for(double t:{0.,.25,.5,.75,1.}){
+            const auto a=EvaluatePose(source.skeleton,&swing,t),b=EvaluatePose(turned,&transfer.clip,t);
+            for(int id:{0,1,7,8,9}){
+                Near(a.global[id]._41,-b.global[id]._41,.001,"Opposite-facing arm remains on the correct side");
+                Near(a.global[id]._42,b.global[id]._42,.001,"Retarget keeps arm height");
+                Near(a.global[id]._43,-b.global[id]._43,.001,"Root and hand advance along the target's forward axis");
+            }
+        }
+        // A neutral take on a different rest pose must not stretch or bend the target.
+        auto relaxed=source.skeleton;
+        relaxed.bones[7].bindLocal.rotation=QuaternionFromDegrees({0,0,-50});
+        relaxed.bones[8].bindLocal.translation.y*=1.42f;
+        const auto neutral=EvaluatePose(relaxed,nullptr,0);
+        const auto adapted=AdaptMotion(source.skeleton,swing,relaxed,settings);
+        SamePose(neutral,EvaluatePose(relaxed,&adapted.clip,0));
+    }
     auto shortRig=source.skeleton;for(auto& b:shortRig.bones){b.bindLocal.translation.x*=.5f;b.bindLocal.translation.y*=.5f;b.bindLocal.translation.z*=.5f;}
     auto moving=NewClip("Root stride",1);auto root=source.skeleton.bones[0].bindLocal;SetTransformKey(moving,0,0,root);root.translation.z=2;SetTransformKey(moving,0,1,root);
     auto scaled=AdaptMotion(source.skeleton,moving,shortRig,fk);Near(scaled.report.heightRatio,.5,.001,"Height ratio from rest skeleton");Near(EvaluatePose(shortRig,&scaled.clip,1).global[0]._43,1,.001,"Smaller character stride scales by height");
@@ -590,6 +622,225 @@ static float MaxShift(const std::vector<XMFLOAT3>& a,const std::vector<XMFLOAT3>
     for(size_t i=0;i<a.size();++i)if(include(a[i]))shift=std::max(shift,XMVectorGetX(XMVector3Length(XMLoadFloat3(&a[i])-XMLoadFloat3(&b[i]))));
     return shift;
 }
+static void TestLimbIK(const ModelAsset& model,const AutoRigReport& rig){
+    const auto& skeleton=model.skeleton;
+    const auto base=EvaluatePose(skeleton,nullptr,0);
+    auto point=[](const Pose& p,int i){const auto& m=p.global.at(i);return XMVectorSet(m._41,m._42,m._43,0);};
+    auto length=[](FXMVECTOR v){return XMVectorGetX(XMVector3Length(v));};
+    Require(!IsLimbTip(skeleton,rig.bones[RigFit::JChest]),"Do not infer IK on arbitrary joints");
+    for(int index:{RigFit::JLeftFoot,RigFit::JRightFoot,RigFit::JLeftHand,RigFit::JRightHand}){
+        const int tip=rig.bones[index],lower=skeleton.bones[tip].parent,upper=skeleton.bones[lower].parent;
+        Require(IsLimbTip(skeleton,tip),"Hand or foot recognized as an IK target");
+        const auto root=point(base,upper),joint=point(base,lower),end=point(base,tip);
+        const auto a=length(joint-root),b=length(end-joint);
+        auto clip=NewClip("IK",2);
+        auto start=skeleton.bones[upper].bindLocal;
+        SetTransformKey(clip,upper,0,start);
+        SetTransformKey(clip,upper,2,start);
+        for(int sample=0;sample<3;++sample){
+            const XMVECTOR requested=sample==0?root+(end-root)*.66f+XMVectorSet(.03f,.015f,-.04f,0):
+                sample==1?root+(end-root)*4:root;
+            XMFLOAT3 goal;XMStoreFloat3(&goal,requested);
+            const auto before=EvaluatePose(skeleton,&clip,1);
+            const bool limited=KeyLimbTarget(clip,skeleton,before,tip,goal,1);
+            const auto posed=EvaluatePose(skeleton,&clip,1);
+            const auto now=point(posed,tip);
+            if(!sample)Require(!limited&&length(now-requested)<1.e-4f,"Reach a target in world coordinates");
+            else if(sample==1)Require(limited&&std::abs(length(now-root)-(a+b))<1.e-4f,"Clamp an unreachable target");
+            else Require(limited&&std::abs(length(now-root)-std::abs(a-b))<.0002f,"A target at the root is finite");
+            Near(length(point(posed,lower)-root),a,.0001,"Keep upper length");
+            Near(length(now-point(posed,lower)),b,.0001,"Keep lower length");
+            for(int axis=0;axis<3;++axis){
+                const auto prior=XMLoadFloat4x4(&base.global[tip]).r[axis];
+                const auto after=XMLoadFloat4x4(&posed.global[tip]).r[axis];
+                Require(length(prior-after)<.0002f,"Preserve wrist and foot orientation");
+            }
+            for(const auto& track:clip.tracks){
+                const size_t count=track.bone==static_cast<uint32_t>(upper)?2:0;
+                Require(track.positions.size()==count&&track.scales.size()==count,"Preserve all original position and scale keys");
+            }
+        }
+        const auto revision=clip.revision;
+        Throws([&]{KeyLimbTarget(clip,skeleton,base,tip,{NAN,0,0},1);},"Reject non-finite IK input");
+        Require(clip.revision==revision,"Rejected IK leaves tracks intact");
+    }
+}
+static void TestWristContacts(){
+    // A short square tube between two tapered solids. The labels stand for
+    // two separated contours detected above and below a wrist/hip contact.
+    MeshData mesh;
+    for(const float x:{0.f,.012f}){
+        for(auto yz:{XMFLOAT2{-.01f,-.01f},XMFLOAT2{.01f,-.01f},XMFLOAT2{.01f,.01f},XMFLOAT2{-.01f,.01f}}){
+            Vertex v;v.position={x,yz.x,yz.y};mesh.vertices.push_back(v);
+        }
+    }
+    for(const float x:{-.04f,.06f}){Vertex v;v.position={x,0,0};mesh.vertices.push_back(v);}
+    for(uint32_t i=0;i<4;++i){
+        const auto k=(i+1)%4;
+        mesh.indices.insert(mesh.indices.end(),{i,k,k+4,i,k+4,i+4,k,i,8,i+4,k+4,9});
+    }
+    const std::vector<uint32_t> weld{0,1,2,3,4,5,6,7,8,9};
+    const std::vector<int8_t> labels{-1,-1,-1,-1,1,1,1,1,0,0};
+    const auto original=mesh.indices;
+    const XMFLOAT3 forward{0,0,-1};
+    using RigFit::SeparateWristContacts;
+    Require(!SeparateWristContacts(mesh,0,weld,labels,forward,.01f)&&mesh.indices==original,
+            "A broad or intentional connection is left alone");
+    auto open=mesh;open.indices.resize(open.indices.size()-3);
+    const auto openBefore=open.indices;
+    Require(!SeparateWristContacts(open,0,weld,labels,forward,.05f)&&open.indices==openBefore,
+            "Never trim an open boundary");
+    Require(!SeparateWristContacts(mesh,0,weld,{},forward,.05f)&&mesh.indices==original,
+            "No change without a confirmed separation above and below");
+    Require(SeparateWristContacts(mesh,0,weld,labels,forward,.05f)==1&&mesh.indices.size()+12==original.size(),
+            "A tiny welded bridge becomes two closed surfaces");
+    for(size_t i=0;i<mesh.indices.size();i+=3){
+        int side=0;
+        for(size_t k=0;k<3;++k){
+            const auto id=mesh.indices[i+k];
+            const int next=id<4||id==8?-1:1;
+            Require(!side||next==side,"No triangle spans the wrist and hip");
+            side=next;
+            const auto dest=mesh.indices[i+(k+1)%3];
+            int reverse=0;
+            for(size_t t=0;t<mesh.indices.size();t+=3)for(int e=0;e<3;++e)
+                if(mesh.indices[t+e]==dest&&mesh.indices[t+(e+1)%3]==id)++reverse;
+            Require(reverse==1,"Every capped edge has exactly one opposite edge");
+        }
+    }
+    Require(!SeparateWristContacts(mesh,0,weld,labels,forward,.05f),"Splitting contacts is idempotent");
+}
+static void TestJointMapping(){
+    using RigFit::HumanoidMap;
+    auto names=[](std::initializer_list<const char*> items){
+        SkeletonData s;
+        for(auto name:items){Bone b;b.name=name;b.parent=static_cast<int>(s.bones.size())-1;s.bones.push_back(b);}
+        return s;
+    };
+    const auto avatar=names({"J_Bip_C_Hips","J_Bip_C_Spine","J_Bip_C_Chest","J_Bip_C_UpperChest",
+                             "J_Bip_R_UpperArm","J_Bip_R_LowerArm","J_Bip_R_Hand"});
+    const auto mix=names({"mixamorig:Hips","mixamorig:Spine","mixamorig:Spine1","mixamorig:Spine2",
+                          "mixamorig:RightArm","mixamorig:RightForeArm","mixamorig:RightHand"});
+    const auto simple=names({"Bip001 Pelvis","Bip001 Spine","Bip001 Spine1","Bip001 R UpperArm"});
+    const auto multi=names({"pelvis","spine_01","spine_02","spine_03","upperarm_r","lowerarm_r","hand_r"});
+    const HumanoidMap a(avatar),b(mix),c(simple),d(multi);
+    Require(a.Find("chest")==2&&b.Find("chest")==3&&c.Find("chest")==2&&d.Find("chest")==3,
+            "Chest takes precedence over upper chest and numbered spines have a fallback");
+    Require(a.Match(b,2)==-1&&a.Match(b,3)==2&&b.Match(a,2)==3&&b.Match(a,3)==-1,
+            "One source joint cannot drive two vertebrae with missing paths");
+    Require(a.Match(b,5)==5&&b.Match(c,3)==4&&c.Match(d,4)==3&&d.Match(a,4)==4,
+            "Recognize common biped prefixes and sided limb names");
+    Require(a.Match(a,3)==3&&b.Match(b,2)==2&&d.Match(d,2)==2,"Preserve separate spine tracks on like rigs");
+    Require(a.Match(b,0)==0&&a.Match(b,1)==1,"Missing paths never match all target bones to the first source joint");
+    Require(IsLimbTip(avatar,6)&&IsLimbTip(mix,6)&&IsLimbTip(multi,6),"Recognize complete hand chains");
+    const auto ordered=names({"Skeleton_torso_joint_1","Skeleton_torso_joint_2","torso_joint_3",
+                              "Skeleton_arm_joint_L__4_","Skeleton_arm_joint_L__3_","Skeleton_arm_joint_L__2_"});
+    const auto indexed=names({"torso_joint_1","torso_joint_2","torso_joint_3",
+                              "arm_joint_L_1","arm_joint_L_2","arm_joint_L_3"});
+    const HumanoidMap numbered(ordered),other(indexed);
+    Require(numbered.Find("hips")==0&&numbered.Find("chest")==2&&numbered.Find("lefthand")==5&&
+            numbered.Match(other,3)==3&&numbered.Match(other,4)==4&&numbered.Match(other,5)==5&&
+            other.Match(numbered,5)==5&&IsLimbTip(ordered,5),
+            "Use the parent chain when mirrored joints have reversed counters");
+    const auto mixed=names({"leg_joint_R_1","leg_joint_R_2","leg_joint_L_3"});
+    Require(HumanoidMap(mixed).Find("leftfoot")==-1&&!IsLimbTip(mixed,2),
+            "Numbered joint chains do not cross sides");
+    const auto named=names({"좌측_팔","우측_팔"});
+    Require(HumanoidMap(named).Match(HumanoidMap(named),1)==1,"Retain non-ASCII node names");
+}
+static void TestGeneralRigChecks(){
+    TestJointMapping();
+    TestWristContacts();
+    for(const float y:{0.f,.0001f,.005f,-.008f}){
+        auto from=XMVectorSet(1,0,0,0),to=XMVector3Normalize(XMVectorSet(-1,y,0,0));
+        auto end=XMVector3Rotate(from,ShortestArcRotation(from,to));
+        Require(XMVectorGetX(XMVector3Length(end-to))<2.e-6f,"Keep small angles near a full fold");
+    }
+    Require(HumanoidName("Object_12_mixamorig:LeftArm")=="leftupperarm"&&
+            HumanoidName("DEF-forearm.R")=="rightforearm"&&HumanoidName("thigh_l")=="leftupperleg",
+            "Shared aliases cover appended, Mixamo, Blender and side-suffixed joints");
+    Require(!SupportsRigChecks(MakeCubeScene()),"Do not offer humanoid checks on a prop");
+    for(const auto pose:{BoxPose::A,BoxPose::I,BoxPose::T}){
+        auto model=BoxHero(115,pose);
+        auto& mesh=model.meshes[0];
+        // Two pockets and a shoulder strap are separate surfaces close to an
+        // arm. They must follow the chest regardless of the character's yaw.
+        const auto garment=mesh.vertices.size();
+        AddBox(mesh,{-.177f,1.12f,-.13f},{-.06f,1.21f,-.11f});
+        AddBox(mesh,{.07f,1.12f,-.13f},{.17f,1.21f,-.11f});
+        AddBox(mesh,{-.169f,1.02f,.11f},{-.123f,1.43f,.135f});
+        const auto report=AutoRig(model);
+        TestLimbIK(model,report);
+        Require(!report.fittedCostume&&SupportsRigChecks(model,0),"Checks support general T/A/I characters");
+        auto& bones=model.skeleton.bones;
+        bones[report.bones[12]].name="mixamorig:RightArm";
+        bones[report.bones[13]].name="DEF-forearm.R";
+        bones[report.bones[14]].name="hand_r";
+        const auto rest=SkinnedPositions(model,EvaluatePose(model.skeleton,nullptr,0));
+        for(const auto type:{RigCheck::Arms,RigCheck::Legs,RigCheck::Torso,RigCheck::Wave}){
+            const auto clip=RigCheckClip(model,0,type,"Test");
+            for(const auto& track:clip.tracks)
+                Require(track.positions.empty()&&track.scales.empty(),"Preview keys preserve bone lengths");
+            const auto end=SkinnedPositions(model,EvaluatePose(model.skeleton,&clip,clip.duration));
+            Require(MaxShift(end,rest,[](auto){return true;})<1.e-4f,"Each check returns to bind");
+            const auto peak=SkinnedPositions(model,EvaluatePose(model.skeleton,&clip,.8));
+            Require(MaxShift(peak,rest,[](auto){return true;})>.03f,"All checks move the rig");
+            if(type!=RigCheck::Arms)continue;
+            for(size_t i=garment;i<rest.size();++i)
+                Require(XMVectorGetX(XMVector3Length(XMLoadFloat3(&rest[i])-XMLoadFloat3(&peak[i])))<.0001f,
+                        "Pockets and straps stay anchored during an arm lift");
+            const auto wrist=report.joints[14].position;
+            Require(MaxShift(rest,peak,[&](const XMFLOAT3& p){return XMVectorGetX(XMVector3Length(
+                    XMLoadFloat3(&p)-XMLoadFloat3(&wrist)))<.095f;})>.15f,"Check carries wrist under a rotated parent");
+            Require(MaxShift(rest,peak,[](auto p){return p.y<.7f;})<1.e-4f,"Arm check leaves feet planted");
+        }
+        // Extend the spine without changing the arm or leg paths.
+        auto extended=model;
+        auto& vertebrae=extended.skeleton.bones;
+        const auto chest=report.bones[RigFit::JChest];
+        Bone upperChest;upperChest.parent=static_cast<int>(chest);upperChest.name="UpperChest";
+        upperChest.path=vertebrae[chest].path+"/UpperChest";
+        vertebrae.push_back(upperChest);
+        Require(SupportsRigChecks(extended,0),"An extra upper chest does not block rig checks");
+        vertebrae.pop_back();
+        vertebrae[chest].name="mixamorig:Spine1";
+        Require(SupportsRigChecks(extended,0),"Use Spine1 for a short spine without Spine2");
+        const auto fore=report.bones[13];
+        bones[fore].parent=static_cast<int>(report.bones[7]);
+        Require(!SupportsRigChecks(model,0),"Reject a right forearm parented to the left arm");
+        bones[fore].parent=static_cast<int>(report.bones[12]);
+        bones.push_back(bones[fore]);
+        Require(!SupportsRigChecks(model,0),"Reject ambiguous chains rather than animate the wrong limb");
+    }
+    // Deliberately neckless, with a head bigger than the chest and a tall
+    // two-part hat. The box above the head is not a second character.
+    auto toy=BoxHero(0,BoxPose::T);
+    auto& m=toy.meshes[0];m.vertices.clear();m.indices.clear();
+    AddBox(m,{-.32f,.55f,-.20f},{.32f,1.f,.20f});
+    AddBox(m,{-.39f,1.02f,-.36f},{.39f,1.68f,.36f});
+    AddBox(m,{-.57f,1.70f,-.54f},{.57f,1.74f,.54f});
+    AddBox(m,{-.38f,1.75f,-.35f},{.38f,2.57f,.35f});
+    for(float side:{-1.f,1.f}){
+        auto box=[&](float x,float y,float z,float w,float h,float d){
+            AddBox(m,{x*side-w,y-h,z-d},{x*side+w,y+h,z+d});
+        };
+        box(.42f,.84f,0,.09f,.12f,.105f);
+        box(.42f,.63f,0,.08f,.07f,.1f);
+        box(.16f,.41f,0,.13f,.10f,.14f);
+        box(.16f,.20f,0,.125f,.10f,.14f);
+        box(.16f,.065f,-.04f,.14f,.06f,.18f);
+    }
+    const auto bind=SkinnedPositions(toy,EvaluatePose(toy.skeleton,nullptr,0));
+    const auto fit=AutoRig(toy);
+    Require(fit.joints[0].position.y<.6f&&fit.joints[4].position.y<1.1f&&SupportsRigChecks(toy,0),
+            "Multipart toy fitted below its hat");
+    const auto clip=RigCheckClip(toy,0,RigCheck::Arms,"Raise");
+    const auto raised=SkinnedPositions(toy,EvaluatePose(toy.skeleton,&clip,.8));
+    Require(MaxShift(bind,raised,[](auto p){return p.y>1||std::abs(p.x)<.325f;})<.0001f,
+            "Rigid head and torso remain still during an arm lift");
+    Require(MaxShift(bind,raised,[](auto p){return p.x<-.33f&&p.y<.73f;})>.11f,"Toy hand moves with arm");
+    std::cout<<"PASS garment isolation, generic rig checks, side aliases, malformed chains and multipart fitting\n";
+}
 static void TestAutoRig(){
     auto joint=[](const AutoRigReport& report,const std::string& name){
         for(const auto& j:report.joints)if(j.name==name)return j.position;
@@ -814,7 +1065,7 @@ int main(int argc,char** argv) {
     try {
         const auto out=std::filesystem::current_path()/"test-output";std::filesystem::create_directories(out);
         if(argc>1&&std::string(argv[1])=="--live-copilot"){TestLiveCopilot(out);return 0;}
-        TestEvaluation();TestJson(out);TestEditorFeatures(out);TestReferenceImagePlanes();TestAgentBoundary();TestEditPlansAndProportions();TestDirectionalMotion(out);TestImportedRigSwordSwing();TestAutoRig();TestParticles(out);TestFbxExport(out);auto assembly=TestAssembly(out);auto animated=TestImport();TestRendering(out,animated,assembly);
+        TestEvaluation();TestJson(out);TestEditorFeatures(out);TestReferenceImagePlanes();TestAgentBoundary();TestEditPlansAndProportions();TestDirectionalMotion(out);TestImportedRigSwordSwing();TestAutoRig();TestGeneralRigChecks();TestParticles(out);TestFbxExport(out);auto assembly=TestAssembly(out);auto animated=TestImport();TestRendering(out,animated,assembly);
         std::cout<<"All checks passed ("<<assertions<<" assertions). Artifacts: "<<out<<"\n";
     } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<"\n";code=1;}
     if(SUCCEEDED(com))CoUninitialize();return code;

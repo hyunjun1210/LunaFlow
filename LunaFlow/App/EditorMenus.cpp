@@ -1,28 +1,41 @@
 #include "App/EditorApp.h"
 #include "imgui.h"
 #include "UiFonts.h"
-#include "App/UiTheme.h"
+#include "App/UiKit.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 
 namespace LunaFlow {
+void EditorApp::ExportActions(){
+    if(ImGui::MenuItem(T("Unity 패키지 (모델 + 동작 + VFX)...","Unity package (model + motions + VFX)...")))ExportUnity();
+    if(ImGui::MenuItem(T("캐릭터 + 모든 동작 FBX...","Character + all motions FBX...")))ExportCharacter();
+    char label[96];std::snprintf(label,sizeof(label),T("최종 자세 (%d FPS)...","Final poses (%d FPS)..."),settings_.bakeFps);
+    if(ImGui::MenuItem(label))ExportBake();
+    if(ImGui::MenuItem(T("뼈대 JSON...","Skeleton JSON...")))ExportSkeleton();
+    if(ImGui::MenuItem(T("미리보기 PNG...","Preview PNG...")))ExportImage();
+}
+void EditorApp::AddActions() {
+    ImGui::TextDisabled("%s",T("오브젝트 추가","Add object"));
+    for(auto shape:{Primitive::Cube,Primitive::Sphere,Primitive::Cylinder,Primitive::Cone,Primitive::Plane,Primitive::Torus})if(ImGui::MenuItem(ShapeLabel(shape)))AddShape(shape);
+    ImGui::Separator();if(ImGui::MenuItem(T("모델 / 소품 가져오기...","Import model / prop...")))ImportObject();
+    ImGui::Separator();ImGui::TextDisabled("VFX");
+    if(ImGui::MenuItem(T("파티클 시스템","Particle system"))){particlePreset_=0;AddParticlePreset();}
+    if(ImGui::MenuItem(T("칼 궤적","Blade trail")))AddSceneEffect(EffectType::Trail);
+    if(ImGui::MenuItem(T("스파크","Sparks")))AddSceneEffect(EffectType::Sparks);
+    if(ImGui::MenuItem(T("오라","Aura")))AddSceneEffect(EffectType::Aura);
+}
 void EditorApp::MenuBar() {
     if(!ImGui::BeginMenuBar())return;
-    if(ImGui::BeginMenu("+")){
-        ImGui::TextDisabled("%s",T("오브젝트 추가","ADD OBJECT"));
-        for(auto shape:{Primitive::Cube,Primitive::Sphere,Primitive::Cylinder,Primitive::Cone,Primitive::Plane,Primitive::Torus})if(ImGui::MenuItem(ShapeLabel(shape)))AddShape(shape);
-        ImGui::Separator();if(ImGui::MenuItem(T("모델 / 소품 가져오기...","Import model / prop...")))ImportObject();
-        ImGui::Separator();ImGui::TextDisabled("VFX");
-        if(ImGui::MenuItem(T("파티클 시스템","Particle system"))){particlePreset_=0;AddParticlePreset();}
-        if(ImGui::MenuItem(T("칼 궤적","Blade trail")))AddSceneEffect(EffectType::Trail);
-        if(ImGui::MenuItem(T("스파크","Sparks")))AddSceneEffect(EffectType::Sparks);
-        if(ImGui::MenuItem(T("오라","Aura")))AddSceneEffect(EffectType::Aura);
-        ImGui::EndMenu();
-    }
+    const float h=ImGui::GetFrameHeight();
+    const auto origin=ImGui::GetCursorScreenPos();
+    DrawLunaFlowLogo(ImGui::GetWindowDrawList(),{origin.x,origin.y+(h-UiScale(22))*.5f},UiScale(22));
+    ImGui::Dummy({UiScale(22),h});ImGui::SameLine(0,UiScale(6));
+    ImGui::PushFont(UiFonts::semibold,17);ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("LunaFlow");ImGui::PopFont();
+    ImGui::SameLine(0,UiScale(14));
     if(ImGui::BeginMenu(T("파일","File"))){
-        if(ImGui::MenuItem(T("FBX 가져오기...","Import FBX...")))showFbxImport_=true;
+        if(ImGui::MenuItem(T("모델 가져오기...","Import model...")))showFbxImport_=true;
         ImGui::Separator();
         if(ImGui::BeginMenu(T("새 장면","New scene"))){
             if(ImGui::MenuItem(T("빈 장면","Empty scene")))RequestSceneChange([this]{UseModel(MakeEmptyScene());});
@@ -39,12 +52,7 @@ void EditorApp::MenuBar() {
         if(ImGui::MenuItem(T("동작 가져오기...","Import motion...")))ImportMotion();
         if(ImGui::MenuItem(T("현재 동작 저장...","Save current motion...")))SaveMotion();
         if(ImGui::BeginMenu(T("내보내기","Export"))){
-            if(ImGui::MenuItem(T("Unity 패키지 (모델 + 동작 + VFX)...","Unity package (model + motions + VFX)...")))ExportUnity();
-            if(ImGui::MenuItem(T("캐릭터 + 모든 동작 FBX...","Character + all motions FBX...")))ExportCharacter();
-            char label[96];std::snprintf(label,sizeof(label),T("최종 자세 (%d FPS)...","Final poses (%d FPS)..."),settings_.bakeFps);
-            if(ImGui::MenuItem(label))ExportBake();
-            if(ImGui::MenuItem(T("뼈대 JSON...","Skeleton JSON...")))ExportSkeleton();
-            if(ImGui::MenuItem(T("미리보기 PNG...","Preview PNG...")))ExportImage();
+            ExportActions();
             ImGui::EndMenu();
         }
         ImGui::Separator();if(ImGui::MenuItem(T("종료","Exit")))PostMessageW(window_,WM_CLOSE,0,0);
@@ -54,7 +62,7 @@ void EditorApp::MenuBar() {
         if(ImGui::MenuItem(T("실행 취소","Undo"),"Ctrl+Z",false,!undo_.empty()))Undo();
         if(ImGui::MenuItem(T("다시 실행","Redo"),"Ctrl+Y",false,!redo_.empty()))Redo();
         ImGui::Separator();
-        if(workspace_==2){
+        if(target_==Target::Effect){
             const bool effect=selectedEffect_>=0&&selectedEffect_<static_cast<int>(model_.effects.size());
             if(ImGui::MenuItem(T("효과 복제","Duplicate effect"),"Ctrl+D",false,effect))DuplicateEffect();
             if(ImGui::MenuItem(T("효과 삭제","Delete effect"),"Del",false,effect))DeleteEffect();
@@ -65,20 +73,28 @@ void EditorApp::MenuBar() {
             if(ImGui::MenuItem(T("다음 키프레임으로","Next keyframe"),"Alt+."))JumpKey(1);
         }
         ImGui::Separator();
-        if(ImGui::MenuItem(T("동작 복제","Duplicate motion"),workspace_==1?"Ctrl+D":nullptr))DuplicateClip();
+        if(ImGui::MenuItem(T("동작 복제","Duplicate motion"),target_==Target::Joint?"Ctrl+D":nullptr))DuplicateClip();
         if(ImGui::MenuItem(T("새 동작","New motion")))Dispatch("new_clip",{{"name",T("새 동작","New motion")}});
         ImGui::Separator();
-        if(ImGui::MenuItem(T("캐릭터 자동 리깅","Auto rig character"),nullptr,false,NeedsAutoRig(model_)))AutoRigCharacter();
+        const int object=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
+        if(ImGui::MenuItem(T("캐릭터 자동 리깅","Auto rig character"),nullptr,false,NeedsAutoRig(model_,object)))AutoRigCharacter();
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s",T("뼈대가 없는 메시 캐릭터에 사람형 뼈대와 스킨 가중치를 만듭니다.","Builds a humanoid skeleton and skin weights for an unrigged mesh character."));
+        if(ImGui::MenuItem(T("기본 캐릭터 스킨 보정","Refit default skin"),nullptr,false,HasDefaultRig(model_,object)))RepairCharacterSkin();
+        ImGui::EndMenu();
+    }
+    if(ImGui::BeginMenu(T("추가","Add"))){
+        AddActions();
         ImGui::EndMenu();
     }
     if(ImGui::BeginMenu(T("보기","View"))){
         ImGui::MenuItem(T("격자","Grid"),nullptr,&options_.grid);
         ImGui::MenuItem(T("뼈대","Skeleton"),nullptr,&options_.skeleton);
         ImGui::MenuItem(T("와이어프레임","Wireframe"),nullptr,&options_.wireframe);
+        ImGui::MenuItem(T("스튜디오 색상","Studio colors"),nullptr,&options_.studio,renderer_.HasStudioColors());
+        ImGui::MenuItem(T("스킨 가중치","Skin weights"),nullptr,&options_.weights,target_==Target::Joint);
         ImGui::Separator();ImGui::MenuItem(T("속성 패널","Inspector"),nullptr,&showInspector_);
-        ImGui::MenuItem(T("AI 대화 패널","AI conversation"),nullptr,&showChat_);
+        ImGui::MenuItem(T("AI 대화 패널","AI conversation"),nullptr,&ChatVisible());
         if(ImGui::MenuItem(T("웹캠 모션캡처...","Webcam motion capture..."),nullptr,mocap_.show)) {
             if(mocap_.show&&!mocap_.active)mocap_.show=false;
             else OpenMocap();
@@ -107,43 +123,109 @@ void EditorApp::MenuBar() {
         if(ImGui::MenuItem(T("단축키 보기","Keyboard shortcuts"),"F1"))showShortcuts_=true;
         ImGui::EndMenu();
     }
+    const auto filename=projectPath_.empty()?std::filesystem::path(settings_.korean?L"제목 없는 프로젝트":L"Untitled project"):
+                                            projectPath_.filename();
+    const auto title=filename.u8string();
+    if(window_){
+        const auto caption=(dirty_?L"* ":L"")+filename.wstring()+L"  -  LunaFlow";
+        if(caption!=windowTitle_){
+            SetWindowTextW(window_,caption.c_str());
+            windowTitle_=caption;
+        }
+    }
+    const float available=ImGui::GetWindowWidth()-ImGui::GetCursorPosX()-UiScale(28);
+    if(available>UiScale(96)){
+        const float w=std::min(available,ImGui::CalcTextSize(title.c_str()).x+UiScale(14));
+        const float start=ImGui::GetWindowWidth()-w-UiScale(13);
+        ImGui::SameLine(start);
+        const auto pos=ImGui::GetCursorScreenPos();
+        ImGui::Dummy({w,h});
+        if(dirty_)ImGui::GetWindowDrawList()->AddCircleFilled({pos.x+UiScale(4),pos.y+h*.5f},UiScale(3),ImGui::GetColorU32(UI::Gold));
+        UI::DrawLabel(ImGui::GetWindowDrawList(),{pos.x+UiScale(13),pos.y},{pos.x+w,pos.y+h},title.c_str(),ImGui::GetColorU32(UI::Quiet));
+        UI::Tip(dirty_?T("저장하지 않은 변경 사항","Unsaved changes"):title.c_str());
+    }
     ImGui::EndMenuBar();
 }
-void EditorApp::SelectWorkspace(int workspace) {
-    workspace_=workspace;selectWorkspaceTab_=true;selectLibraryTab_=true;
-    libraryTab_=workspace==0?LibraryTab::Hierarchy:workspace==1?LibraryTab::Motions:LibraryTab::Effects;
-    tool_=workspace==1?Tool::Rotate:Tool::Move;
-    draggingBone_=false;gizmoWasUsing_=false;selectedKeyTime_=-1;editBone_=-1;
-    if(workspace!=2){selectedEffect_=-1;return;}
+void EditorApp::SelectTarget(Target target) {
+    if(Checking()&&target!=Target::Joint)FinishCheck(false);
+    const bool changed=target_!=target;
+    target_=target;
+    libraryTab_=target==Target::Effect?LibraryTab::Effects:LibraryTab::Motions;
+    selectLibraryTab_=true;
+    if(target!=Target::Joint)options_.weights=false;
+    if(changed){
+        handleVisible_=true;
+        tool_=target==Target::Joint?Tool::Rotate:Tool::Move;
+    }
+    keyDrag_={};rangeDrag_={};draggingBone_=false;gizmoWasUsing_=false;
+    selectedKeyTime_=-1;editBone_=-1;
+    if(target!=Target::Effect){selectedEffect_=-1;return;}
     showInspector_=true;options_.showEffects=true;bindPose_=false;
-    if(selectedEffect_<0||selectedEffect_>=static_cast<int>(model_.effects.size())){
-        const auto effect=std::find_if(model_.effects.begin(),model_.effects.end(),[&](const auto& item){return item.clipId.empty()||item.clipId==Clip().id;});
-        selectedEffect_=effect!=model_.effects.end()?static_cast<int>(effect-model_.effects.begin()):model_.effects.empty()?-1:0;
+    const auto belongs=[&](const EffectData& e){return e.clipId.empty()||e.clipId==Clip().id;};
+    if(selectedEffect_<0||selectedEffect_>=static_cast<int>(model_.effects.size())||!belongs(model_.effects[selectedEffect_])){
+        // Opening Effects must not redirect a new preset to an unrelated
+        // existing effect, e.g. from the selected hand to the first foot.
+        const auto effect=std::find_if(model_.effects.begin(),model_.effects.end(),[&](const EffectData& e){
+            return belongs(e)&&e.bone==static_cast<uint32_t>(selectedBone_);
+        });
+        selectedEffect_=effect!=model_.effects.end()?static_cast<int>(effect-model_.effects.begin()):-1;
     }
     SelectEffect(selectedEffect_);
 }
-void EditorApp::Workspaces() {
-    const auto start=ImGui::GetCursorScreenPos();const float width=ImGui::GetContentRegionAvail().x;auto* draw=ImGui::GetWindowDrawList();
-    draw->AddRectFilled(start,{start.x+width,start.y+UiScale(53)},IM_COL32(16,19,29,255),UiScale(5));
-    DrawLunaFlowLogo(draw,{start.x+UiScale(6),start.y+UiScale(7.5f)},UiScale(38));
-    ImGui::SetCursorScreenPos({start.x+UiScale(49),start.y+UiScale(13)});ImGui::PushFont(UiFonts::semibold,23);ImGui::TextUnformatted("LunaFlow");ImGui::PopFont();
-    const std::string title=projectPath_.empty()?T("제목 없는 프로젝트","Untitled project"):projectPath_.filename().u8string();
-    ImGui::SetCursorScreenPos({start.x+std::max(UiScale(240),width-ImGui::CalcTextSize(title.c_str()).x-UiScale(20)),start.y+UiScale(17)});ImGui::TextDisabled("%s%s",dirty_?"* ":"",title.c_str());
-    ImGui::SetCursorScreenPos(start);ImGui::Dummy({width,UiScale(59)});
-    if(ImGui::BeginTabBar("workspaces",ImGuiTabBarFlags_NoCloseWithMiddleMouseButton)){
-        const int requested=selectWorkspaceTab_?workspace_:-1;selectWorkspaceTab_=false;
-        auto tab=[&](const char* label,int workspace){
-            const auto flags=requested==workspace?ImGuiTabItemFlags_SetSelected:ImGuiTabItemFlags_None;
-            if(ImGui::BeginTabItem(label,nullptr,flags)){
-                if((requested<0||requested==workspace)&&(workspace_!=workspace||ImGui::IsItemClicked()))SelectWorkspace(workspace);
+
+void EditorApp::ViewBar() {
+    using namespace UI;
+    const float width=ImGui::GetContentRegionAvail().x,h=ImGui::GetFrameHeight();
+    const float gap=ImGui::GetStyle().ItemSpacing.x;
+    const bool label=width>UiScale(785);
+    const float fileWidth=label?UiScale(settings_.korean?114.f:128.f):h,saveWidth=label?UiScale(79):h;
+    const float rightWidth=review_.active?h*3+fileWidth+gap*3:
+        h*2+fileWidth*2+saveWidth+gap*4+UiScale(10);
+    const float tabs=std::max(1.f,width-rightWidth-gap);
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,Clear);
+    ImGui::BeginChild("mode-row",{tabs,h+UiScale(1)},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2{UiScale(width>UiScale(735)?16.f:8.f),ImGui::GetStyle().FramePadding.y});
+    if(ImGui::BeginTabBar("views",ImGuiTabBarFlags_NoCloseWithMiddleMouseButton|ImGuiTabBarFlags_DrawSelectedOverline)){
+        const bool select=selectViewTab_;selectViewTab_=false;
+        auto tab=[&](const char* title,bool review){
+            const auto flags=select&&review_.active==review?ImGuiTabItemFlags_SetSelected:ImGuiTabItemFlags_None;
+            if(ImGui::BeginTabItem(title,nullptr,flags)){
+                if(!select&&review_.active!=review)SetReview(review);
                 ImGui::EndTabItem();
             }
+            Tip(review?T("편집 표시 없이 동작과 효과 재생  Ctrl+Space","Preview motion and effects  Ctrl+Space"):
+                       T("편집 시점으로 복귀  Esc","Back to editing  Esc"));
         };
-        tab(T("애니메이션###Animation","Animation###Animation"),1);
-        tab(T("장면###Scene","Scene###Scene"),0);
-        tab("VFX###VFX",2);
+        tab(T("편집###Edit","Edit###Edit"),false);
+        tab(T("미리보기###Preview","Preview###Preview"),true);
         ImGui::EndTabBar();
     }
+    ImGui::PopStyleVar();ImGui::EndChild();ImGui::PopStyleColor();
+    ImGui::SameLine();
+    if(review_.active){
+        if(IconButton("##review-frame",Icon::Frame,T("전체 보기  F","Frame all  F")))FrameAll();
+        ImGui::SameLine();ImGui::BeginDisabled(!renderer_.HasStudioColors());
+        if(IconButton("##review-studio",Icon::Eye,T("스튜디오 색상","Studio colors"),review_.studio))review_.studio=!review_.studio;
+        ImGui::EndDisabled();ImGui::SameLine();ImGui::BeginDisabled(Checking());
+        if(IconButton("##review-fx",Icon::Layers,T("효과 표시","Show effects"),review_.effects&&!Checking()))review_.effects=!review_.effects;
+        ImGui::EndDisabled();ImGui::SameLine();
+        if(IconButton("##review-save",Icon::Export,T("표시된 프레임을 PNG로 저장","Save this frame to PNG"),false,
+                      label?T("이미지 저장","Save PNG"):nullptr,fileWidth,Button::Surface))ExportImage();
+        return;
+    }
+    ImGui::BeginDisabled(Checking());
+    ImGui::BeginDisabled(undo_.empty());
+    if(IconButton("##undo",Icon::Undo,T("실행 취소  Ctrl+Z","Undo  Ctrl+Z")))Undo();
+    ImGui::EndDisabled();ImGui::SameLine();ImGui::BeginDisabled(redo_.empty());
+    if(IconButton("##redo",Icon::Redo,T("다시 실행  Ctrl+Y","Redo  Ctrl+Y")))Redo();
+    ImGui::EndDisabled();ImGui::SameLine(0,gap+UiScale(9));
+    if(IconButton("##open-fbx",Icon::Import,T("모델 가져오기  ·  FBX, glTF, GLB, OBJ 파일을 끌어놓을 수도 있습니다.","Import model  ·  You can also drop an FBX, glTF, GLB or OBJ file."),false,label?T("모델 가져오기","Import model"):nullptr,fileWidth,Button::Surface))showFbxImport_=true;
+    ImGui::SameLine();
+    if(IconButton("##save",Icon::Save,T("프로젝트 저장  Ctrl+S","Save project  Ctrl+S"),false,label?T("저장","Save"):nullptr,saveWidth,Button::Surface))SaveCurrentProject();
+    ImGui::SameLine();
+    if(IconButton("##export",Icon::Export,T("내보내기","Export"),false,label?T("내보내기","Export"):nullptr,fileWidth,Button::Accent))ImGui::OpenPopup("export-actions");
+    if(ImGui::BeginPopup("export-actions")){ExportActions();ImGui::EndPopup();}
+    ImGui::EndDisabled();
 }
 void EditorApp::SavePreferences() {Try([&]{SaveSettings(settingsPath_,settings_);status_=T("설정을 저장했습니다.","Preferences saved.");});}
 void EditorApp::Settings() {
@@ -155,7 +237,7 @@ void EditorApp::Settings() {
         ImGui::SeparatorText(T("일반","GENERAL"));
         ImGui::TextUnformatted(T("언어","Language"));ImGui::SameLine(UiScale(190));ImGui::SetNextItemWidth(UiScale(320));
         int language=settings_.korean?0:1;const char* languages[]={"한국어","English"};
-        if(ImGui::Combo("##language",&language,languages,2)){settings_.korean=language==0;SavePreferences();}
+        if(ImGui::Combo("##language",&language,languages,2)){SetLanguage(language==0);SavePreferences();}
         ImGui::Spacing();ImGui::SeparatorText(T("화면 성능","DISPLAY"));
         ImGui::Checkbox(T("수직 동기화 (VSync)","Vertical sync (VSync)"),&settings_.vsync);
         const int rates[]={0,60,120,144,165,240};const char* rateLabels[]={T("제한 없음","Unlimited"),"60 FPS","120 FPS","144 FPS","165 FPS","240 FPS"};
@@ -189,7 +271,7 @@ void EditorApp::ChatMessages(const std::vector<Message>& list,const char* assist
         const auto& m=list[i];ImGui::PushID(static_cast<int>(i));
         auto* draw=ImGui::GetWindowDrawList();const float pad=UiScale(6),right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
         if(m.user){draw->ChannelsSplit(2);draw->ChannelsSetCurrent(1);ImGui::Dummy({0,pad*.5f});ImGui::Indent(pad);ImGui::BeginGroup();}
-        ImGui::TextColored(m.user?ImVec4{.72f,.58f,1,1}:ImVec4{.41f,.79f,.70f,1},"%s",m.user?T("나","You"):assistant);
+        ImGui::TextColored(m.user?UI::Quiet:UI::Mint,"%s",m.user?T("나","You"):assistant);
         if(!m.target.empty()){ImGui::SameLine();ImGui::TextDisabled("%s",m.target.c_str());}
         if(!m.user&&m.thought>=0){
             ImGui::PushStyleColor(ImGuiCol_Text,muted);
@@ -200,7 +282,7 @@ void EditorApp::ChatMessages(const std::vector<Message>& list,const char* assist
         ImGui::PushTextWrapPos(m.user?right-pad-ImGui::GetWindowPos().x:0.0f);ImGui::TextUnformatted(m.text.c_str());ImGui::PopTextWrapPos();
         if(m.user){
             ImGui::EndGroup();ImGui::Unindent(pad);const ImVec2 a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
-            draw->ChannelsSetCurrent(0);draw->AddRectFilled({a.x-pad,a.y-pad*.5f},{right,b.y+pad*.5f},ImGui::GetColorU32(ImVec4{.20f,.17f,.32f,.85f}),UiScale(6));
+            draw->ChannelsSetCurrent(0);draw->AddRectFilled({a.x-pad,a.y-pad*.5f},{right,b.y+pad*.5f},ImGui::GetColorU32(UI::Field),UiScale(2));
             draw->ChannelsMerge();ImGui::Dummy({0,pad*.5f});
         }
         ImGui::Spacing();ImGui::PopID();
@@ -211,36 +293,81 @@ void EditorApp::SendPrompt() {
     if(SendCopilot(text))prompt_[0]=0;
 }
 void EditorApp::Chat(float height) {
-    if(workspace_==2){VfxAgentChat(height);return;}
-    ImGui::BeginChild("ai-chat",{0,height},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-    const float headerRight=ImGui::GetCursorPosX()+ImGui::GetContentRegionAvail().x;
-    ImGui::AlignTextToFramePadding();ImGui::TextColored({.72f,.58f,1,1},"AI");ImGui::SameLine();
-    ImGui::TextUnformatted("Copilot Studio");
-    ImGui::SameLine();ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),headerRight-ImGui::GetFrameHeight()));
-    if(ImGui::ArrowButton("##hide-chat",ImGuiDir_Down))showChat_=false;
-    if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))ImGui::SetTooltip("%s",T("AI 대화 숨기기 · 아래 버튼이나 보기 메뉴에서 다시 엽니다.","Hide AI chat · reopen it from the button below or the View menu."));
+    if(target_==Target::Effect){VfxAgentChat(height);return;}
+    using namespace UI;
+    ImGui::BeginChild("ai-chat",{0,height},ImGuiChildFlags_AlwaysUseWindowPadding,
+                      ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+    const float w=ImGui::GetContentRegionAvail().x,h=ImGui::GetFrameHeight();
+    const float right=ImGui::GetCursorPosX()+w;
+    const auto& style=ImGui::GetStyle();
+    const bool compact=height<UiScale(275);
+    ImGui::AlignTextToFramePadding();
+    Heading(T("동작 요청","Motion assistant"));
+    if(w>UiScale(245)){ImGui::SameLine(0,UiScale(10));Caption("Copilot Studio");}
+    ImGui::SameLine(right-h);
+    if(IconButton("##hide-chat",Icon::Down,T("요청 패널 숨기기","Hide assistant")))ChatVisible()=false;
     ImGui::Separator();
     const float remaining=ImGui::GetContentRegionAvail().y;
-    const float inputHeight=std::clamp(remaining*.28f,UiScale(44),UiScale(80));
-    const float footer=ImGui::GetFrameHeight()+inputHeight+ImGui::GetStyle().ItemSpacing.y*3+UiScale(5);
+    const float inputHeight=std::clamp(remaining*.31f,UiScale(38),UiScale(89));
+    const float footer=h+inputHeight+style.ItemSpacing.y*2+UiScale(1);
     const float listHeight=std::max(remaining-footer,1.0f);
+    bool focus=false;
     ImGui::BeginChild("conversation",{0,listHeight});
-    if(messages_.empty()){
-        ImGui::Spacing();ImGui::TextWrapped("%s",T("어떤 움직임을 만들까요?","What would you like to animate?"));
-        ImGui::Spacing();
-        if(ImGui::SmallButton(T("오른손으로 인사하기","Wave with the right hand")))strncpy_s(prompt_,T("오른손으로 자연스럽게 인사해 줘. 3초 길이로 만들어 줘.","Create a natural 3-second wave with the right hand."),_TRUNCATE);
-        if(ImGui::SmallButton(T("차분한 대기 동작","Relaxed idle motion")))strncpy_s(prompt_,T("몸이 천천히 호흡하는 차분한 대기 동작을 만들어 줘.","Create a relaxed idle animation with gentle breathing."),_TRUNCATE);
+    if(messages_.empty()&&!copilotActive_){
+        if(!compact){
+            ImGui::Spacing();
+            const float width=ImGui::GetContentRegionAvail().x;
+            const auto pos=ImGui::GetCursorScreenPos();
+            ImGui::Dummy({width,h});
+            DrawIcon(ImGui::GetWindowDrawList(),Icon::Film,{pos.x+UiScale(9),pos.y+h*.5f},UiScale(16),ImGui::GetColorU32(Quiet));
+            DrawLabel(ImGui::GetWindowDrawList(),{pos.x+UiScale(25),pos.y},{pos.x+width,pos.y+h},
+                      ClipLabel(Clip()),ImGui::GetColorU32(ImGuiCol_Text),true);
+            ImGui::Spacing();
+        }
+        auto example=[&](const char* label,const char* draft){
+            const auto p=ImGui::GetCursorScreenPos();const float width=ImGui::GetContentRegionAvail().x;
+            ImGui::PushID(label);
+            if(ImGui::Selectable("##example",false,0,{width,h})){
+                strncpy_s(prompt_,draft,_TRUNCATE);focus=true;
+            }
+            auto* draw=ImGui::GetWindowDrawList();
+            const auto color=ImGui::GetColorU32(ImGui::IsItemHovered()?Mint:Quiet);
+            DrawIcon(draw,Icon::Right,{p.x+UiScale(8),p.y+h*.5f},UiScale(15),color);
+            DrawLabel(draw,{p.x+UiScale(24),p.y},{p.x+width,p.y+h},label,color);
+            Tip(draft);ImGui::PopID();
+        };
+        example(T("오른손으로 3초간 인사하기","Wave with the right hand for 3 s"),
+                T("오른손으로 자연스럽게 인사해 줘. 3초 길이로 만들어 줘.","Create a natural 3-second wave with the right hand."));
+        example(T("숨을 천천히 쉬는 대기 자세","Idle with slow breathing"),
+                T("몸이 천천히 호흡하는 차분한 대기 동작을 만들어 줘.","Create a relaxed idle animation with gentle breathing."));
     }
     ChatMessages(messages_,"LunaFlow");
     if(!copilotVfx_)CopilotProgress();
-    else if(copilotActive_)ImGui::TextWrapped("%s",T("VFX 에이전트가 작업 중입니다. 완료하거나 중지한 뒤 요청하세요.","The VFX agent is working. Finish or stop it before sending."));
-    if(chatScroll_){ImGui::SetScrollHereY(1);chatScroll_=false;}ImGui::EndChild();
-    ImGui::InputTextMultiline("##prompt",prompt_,sizeof(prompt_),{-1,inputHeight});
-    const bool submit=ImGui::IsItemFocused()&&ImGui::GetIO().KeyCtrl&&ImGui::IsKeyPressed(ImGuiKey_Enter,false);
-    ImGui::BeginDisabled(copilotActive_);
-    if(ImGui::Button(T("보내기","Send"),{UiScale(85),0})||(!copilotActive_&&submit))SendPrompt();
-    ImGui::EndDisabled();
-    if(copilotActive_){ImGui::SameLine();if(ImGui::Button(T("작업 중지","Stop"))){CancelCopilot();status_=T("AI 작업을 중지했습니다. 적용된 변경은 Ctrl+Z로 되돌릴 수 있습니다.","AI task stopped. Ctrl+Z undoes applied edits.");}}
+    else if(copilotActive_)ImGui::TextWrapped("%s",T("VFX 작업을 마치거나 중지한 뒤 요청할 수 있습니다.","Finish or stop the current VFX task to send a request."));
+    if(chatScroll_){ImGui::SetScrollHereY(1);chatScroll_=false;}
+    ImGui::EndChild();
+    const auto start=ImGui::GetCursorScreenPos();
+    if(focus)ImGui::SetKeyboardFocusHere();
+    const bool submit=ImGui::InputTextMultiline("##prompt",prompt_,sizeof(prompt_),{-1,inputHeight},ImGuiInputTextFlags_EnterReturnsTrue);
+    if(!prompt_[0]&&!ImGui::IsItemActive()){
+        DrawLabel(ImGui::GetWindowDrawList(),{start.x+style.FramePadding.x,start.y},{start.x+w-style.FramePadding.x,start.y+h},
+                  T("바꿀 동작과 길이를 입력하세요","Describe the motion and duration"),ImGui::GetColorU32(Quiet));
+    }
+    const float action=UiScale(91);
+    if(w>=UiScale(194)){ImGui::AlignTextToFramePadding();Caption("Ctrl + Enter");ImGui::SameLine(right-action);}
+    else ImGui::SetCursorPosX(std::max(0.f,right-action));
+    if(copilotActive_){
+        if(IconButton("##stop",Icon::Close,T("작업 중지","Stop request"),false,T("중지","Stop"),action,Button::Surface)){
+            CancelCopilot();status_=T("요청을 중지했습니다. 적용된 변경은 Ctrl+Z로 되돌릴 수 있습니다.","Request stopped. Press Ctrl+Z to undo edits.");
+        }
+    }else{
+        const bool valid=std::strspn(prompt_," \t\r\n")!=std::strlen(prompt_);
+        ImGui::BeginDisabled(!valid);
+        const bool send=IconButton("##send",Icon::Send,T("요청 보내기  Ctrl+Enter","Send request  Ctrl+Enter"),
+                                   false,T("보내기","Send"),action,valid?Button::Accent:Button::Surface);
+        if(valid&&!Checking()&&(send||submit))SendPrompt();
+        ImGui::EndDisabled();
+    }
     ImGui::EndChild();
 }
 }

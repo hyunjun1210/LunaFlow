@@ -29,32 +29,57 @@ public:
     EditorApp(HWND,ID3D11Device*,ID3D11DeviceContext*,const std::filesystem::path& shaders,const std::filesystem::path& preferences={});
     void Frame(float deltaTime);
     void LoadModel(const std::filesystem::path&);
+    void QueueFile(std::filesystem::path);
     void Screenshot(const std::filesystem::path& path) const { renderer_.SaveScreenshot(path); }
     bool Vsync() const { return settings_.vsync; }
     int FrameLimit() const { return settings_.frameLimit; }
-    void SetLanguage(bool korean) { settings_.korean=korean; }
+    void SetLanguage(bool korean) { if(settings_.korean!=korean){settings_.korean=korean;nameClip_=-1;status_.clear();} }
     void RequestClose() { closeRequested_=true; }
     bool WantQuit() const { return quitRequested_; }
 private:
     enum class Tool { Move, Rotate, Scale };
-    enum class LibraryTab { Hierarchy, Motions, Asset, Effects };
+    enum class Target { Object, Joint, Effect };
+    enum class LibraryTab { Motions, Effects, Asset };
     using Message=VfxAgentMessage;
-    struct UndoState { int clip=0;AnimationClip value;std::shared_ptr<ModelAsset> scene;std::shared_ptr<std::vector<EffectData>> effects; };
+    struct UndoState {
+        int clip=0;
+        AnimationClip value;
+        std::shared_ptr<ModelAsset> scene;
+        std::shared_ptr<std::vector<EffectData>> effects;
+        int bone=-1;
+        Target target=Target::Joint;
+        int effect=-1;
+    };
     const char* T(const char* ko,const char* en) const {return settings_.korean?ko:en;}
     const char* ClipLabel(const AnimationClip&) const;
     const char* ShapeLabel(Primitive) const;
     void UseModel(ModelAsset);void LoadDefaultCharacter();
     void AddShape(Primitive);
     void OpenCharacter();void ImportMotion();void SaveMotion();void ExportBake();void ExportSkeleton();void ExportImage();
-    void OpenProject();bool SaveCurrentProject(bool saveAs=false);void Dispatch(const std::string&,const Json& args=Json::object());
+    void ProcessFile();
+    void OpenProject(std::filesystem::path path={});bool SaveCurrentProject(bool saveAs=false);void Dispatch(const std::string&,const Json& args=Json::object());
     void ExportCharacter();
-    void ImportObject();void AddSceneEffect(EffectType);void SelectEffect(int);void ExportUnity();void EffectInspector();
+    void ImportObject(std::filesystem::path path={});void AddSceneEffect(EffectType);void SelectEffect(int);void ExportUnity();void EffectInspector();
     void EffectLibrary();void AddParticlePreset();void GenerateVfx(const std::string&);void RememberEffectEdit();
     const char* EffectTypeLabel(EffectType) const;
-    void SelectWorkspace(int);
-    void MenuBar();void Workspaces();void Library();void Inspector();void Chat(float height);
+    void SelectTarget(Target);void SelectNode(int);
+    void MenuBar();void AddActions();void ExportActions();void ViewBar();
+    void SceneTree();void Library();void Inspector();void Chat(float height);
+    void SetReview(bool active);void ReviewView(float height);void ReviewShortcuts();
+    const AnimationClip& DisplayClip() const;
+    double DisplayTime() const;void SeekDisplay(double);void PlayPause();
+    bool IsPlaying() const;void SelectReviewClip(int);
+    void MoveKey(double time);
+    void PreviewCheck(RigCheck,int object,const char* label);void FinishCheck(bool keep);
+    void RigLibrary(int object);void SelectJoint(int bone);
+    const char* JointLabel(int bone) const;
+    bool MatchesJoint(int bone,const std::string& query) const;
+    int JointPicker(const char* id,int current,int excludeObject=-1);
+    bool Checking() const {return !check_.clip.tracks.empty();}
+    void PickClip(int index);
     void Viewport(float height);void Timeline(float height);void Settings();
     float TimelineMinimumHeight(float width) const;
+    bool EffectRange(float first,float span,float y,float row,double duration,int fps,bool over);
     void SendPrompt();void SavePreferences();
     bool SendCopilot(const std::string&,bool vfx=false);void PumpCopilot(float);void ExplainPlanError();void CancelCopilot();void CopilotProgress();
     void AddCopilotMessage(bool user,const std::string& text,const std::string& target);
@@ -71,8 +96,8 @@ private:
     void AddMocapTake(AnimationClip,bool review);void FinishMocapReview();void DiscardMocapTake();void CloseMocap();
     void MocapShortcuts();void MocapOverlay(XMFLOAT2 origin,XMFLOAT2 size);
     void NoteCopilotActivity(const std::string&);void AddCopilotReply(std::string);
-    void FbxTools();void ImportFbxMotion();void ProportionReportPanel();
-    void AutoRigCharacter();void AutoRigNotice();
+    void FbxTools();void ImportFbxMotion(std::filesystem::path path={});void ProportionReportPanel();
+    void AutoRigCharacter();void AutoRigNotice();void RepairCharacterSkin();
     void RequestSceneChange(std::function<void()>);void PendingChanges();
     void FrameAll();void FrameSelected();void ResetView();
     // Unity/Blender-style navigation: animated framing, axis views and keyboard shortcuts.
@@ -93,6 +118,8 @@ private:
     void ReleaseDialogInput();
     AnimationClip& Clip() { return model_.clips.at(static_cast<size_t>(selectedClip_)); }
     void CommitPose(bool updateQuaternion=true);
+    void CommitViewportPose(FXMMATRIX parent);
+    void CommitScene(ModelAsset);
     void RememberEdit();void Undo();void Redo();void DuplicateClip();void SetTime(double);
     void PushUndo(UndoState,bool coalesceDrag=false);void ClearHistory();void StepHistory(bool redo);
     static void TrimHistory(std::vector<UndoState>&);
@@ -100,17 +127,59 @@ private:
     void DrawGizmo(XMFLOAT2 origin,XMFLOAT2 size);
     void StartJointDrag(XMFLOAT2 mouse,int axis);
     HWND window_;
+    std::wstring windowTitle_;
     RendererDX11 renderer_;
     PreviewCamera camera_;
     RenderOptions options_;
     EditorSettings settings_;
     std::filesystem::path settingsPath_;
     std::filesystem::path projectPath_;
+    std::filesystem::path queuedFile_,importPath_;
+    bool fileQueued_=false;
     ModelAsset model_;
+    struct CheckPreview {
+        AnimationClip clip;
+        RigCheck type=RigCheck::Arms;
+        double time=0;
+        bool playing=true;
+        int object=-1;
+        int previousBone=-1;
+        double previousKey=-1;
+        bool previousHandle=false;
+        Target previousTarget=Target::Joint;
+        Tool previousTool=Tool::Rotate;
+    } check_;
+    bool handleVisible_=true;
+    char boneFilter_[128]{};
+    bool focusSceneSearch_=false;
+    int sceneMatch_=0;
     Pose pose_;
-    int selectedClip_=0,selectedBone_=0,workspace_=1;
+    int selectedClip_=0,selectedBone_=0;
+    Target target_=Target::Joint;
+    // Playback view owns its transport and camera. It never edits project
+    // keys, the creator's framing, or their selection in the scene tree.
+    struct Review {
+        bool active=false,playing=false,loop=true,studio=true,effects=true;
+        bool autoOrtho=false;
+        int clip=0,axis=-1;
+        double time=0;
+        PreviewCamera editCamera;
+    } review_;
+    struct KeyDrag {
+        int clip=-1,bone=-1;
+        double from=-1,time=0;
+        bool moving=false;
+        uint64_t revision=0;
+    } keyDrag_;
+    struct EffectRangeDrag {
+        enum Part { None, Start, End, Body } part=None;
+        int effect=-1;
+        double start=0,end=0,anchor=0;
+        bool moving=false;
+        std::string id,clipId;
+    } rangeDrag_;
     LibraryTab libraryTab_=LibraryTab::Motions;
-    bool selectWorkspaceTab_=false,selectLibraryTab_=true;
+    bool selectViewTab_=true,selectLibraryTab_=true;
     double time_=0;
     bool playing_=false,loop_=true,bindPose_=false,dirty_=false;
     bool orbiting_=false,panning_=false,draggingBone_=false,dragRecorded_=false,zooming_=false;
@@ -124,7 +193,8 @@ private:
     int navGizmoPressed_=-1,navGizmoHoverIndex_=-1;
     float navGizmoHoverTime_=0;
     XMFLOAT2 navGizmoPressPos_{},viewportOrigin_{},viewportSize_{};
-    bool showSettings_=false,showChat_=true,showInspector_=true,chatScroll_=false;
+    bool showSettings_=false,showChat_=true,showShortChat_=false,showInspector_=true,chatScroll_=false;
+    bool& ChatVisible();
     bool revealSelected_=true;
     bool gizmoWasUsing_=false,worldSpace_=false;
     bool closeRequested_=false,quitRequested_=false;
@@ -164,7 +234,8 @@ private:
     int vfxMode_=-1; // -1 = choose on first draw, 0 = Copilot agent, 1 = local rules
     bool vfxAgentReady_=false,vfxSignInFree_=false;
     float vfxGalleryHeight_=0;
-    char effectBoneFilter_[64]{};
+    char pickerFilter_[128]{};
+    int pickerMatch_=0;
     char clipName_[256]{};
     int nameClip_=-1;
     double durationDraft_=3,selectedKeyTime_=-1,keyTimeDraft_=0;

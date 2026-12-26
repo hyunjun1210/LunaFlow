@@ -107,10 +107,14 @@ XMFLOAT3 DegreesFromQuaternion(const XMFLOAT4& rotation);
 double PlaybackDuration(const AnimationClip& clip);
 Pose EvaluatePose(const SkeletonData&, const AnimationClip*, double time, bool loop = false);
 void SetTransformKey(AnimationClip&, uint32_t bone, double sourceTime, const Transform&);
+void SetRotationKey(AnimationClip&, uint32_t bone, double sourceTime, const XMFLOAT4&);
 void DeleteTransformKey(AnimationClip&, uint32_t bone, double sourceTime);
 BakedClip BakeClip(const SkeletonData&, const AnimationClip&, double fps = 30);
 ModelAsset ImportScene(const std::filesystem::path&, float unitsToMeters = 1.0f);
-// Drops flat vertical modeling-reference sheets that stand outside and fully behind a character.
+// Animation-only FBXs need no triangle mesh. No placeholder "Bind pose" take.
+ModelAsset ImportMotion(const std::filesystem::path&, float unitsToMeters = 1.0f);
+// Detect vertical reference sheets relative to just the requested object's bind-pose surface.
+std::vector<size_t> ReferenceImagePlanes(const ModelAsset&, const std::vector<size_t>& meshes);
 std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset&);
 ModelAsset MakeDemoScene();
 ModelAsset MakeCubeScene();

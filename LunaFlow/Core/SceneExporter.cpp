@@ -74,10 +74,18 @@ void ExportFbx(const std::filesystem::path& path,const ModelAsset& model,double 
         }
     }
     scene->mNumMeshes=static_cast<unsigned>(model.meshes.size());scene->mMeshes=new aiMesh*[scene->mNumMeshes]{};
-    scene->mRootNode->mNumMeshes=scene->mNumMeshes;scene->mRootNode->mMeshes=new unsigned[scene->mNumMeshes];
     for(unsigned i=0;i<scene->mNumMeshes;++i){
-        const auto& source=model.meshes[i];auto* mesh=new aiMesh;scene->mMeshes[i]=mesh;scene->mRootNode->mMeshes[i]=i;
-        mesh->mName=aiString("__Mesh_"+std::to_string(i)+"_"+source.name);mesh->mMaterialIndex=source.material;mesh->mPrimitiveTypes=aiPrimitiveType_TRIANGLE;
+        const auto& source=model.meshes[i];auto* mesh=new aiMesh;scene->mMeshes[i]=mesh;
+        // FBX skin clusters belong to a geometry. With every mesh on the
+        // scene root, Assimp reads all pieces under the first model and
+        // discards skin influences from the remaining geometries.
+        const auto base=FbxDetail::MeshPrefix(i)+source.name;
+        std::string name=base;
+        for(unsigned suffix=2;!names.insert(name).second;++suffix)name=base+"_"+std::to_string(suffix);
+        auto* container=new aiNode(name);
+        container->mNumMeshes=1;container->mMeshes=new unsigned[1]{i};
+        AddChild(scene->mRootNode,container);
+        mesh->mName=aiString(name);mesh->mMaterialIndex=source.material;mesh->mPrimitiveTypes=aiPrimitiveType_TRIANGLE;
         mesh->mNumVertices=static_cast<unsigned>(source.vertices.size());mesh->mVertices=new aiVector3D[mesh->mNumVertices];mesh->mNormals=new aiVector3D[mesh->mNumVertices];mesh->mTextureCoords[0]=new aiVector3D[mesh->mNumVertices];mesh->mNumUVComponents[0]=2;
         for(unsigned v=0;v<mesh->mNumVertices;++v){mesh->mVertices[v]=Convert(source.vertices[v].position);mesh->mNormals[v]=Convert(source.vertices[v].normal);mesh->mTextureCoords[0][v]={source.vertices[v].uv.x,source.vertices[v].uv.y,0};}
         mesh->mNumFaces=static_cast<unsigned>(source.indices.size()/3);mesh->mFaces=new aiFace[mesh->mNumFaces];

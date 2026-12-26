@@ -19,8 +19,20 @@ struct EditorAppTestAccess {
     static void AddTake(EditorApp& app,AnimationClip clip){app.AddMocapTake(std::move(clip),true);}
     static void DiscardTake(EditorApp& app){app.DiscardMocapTake();}
     static void UseDemo(EditorApp& app){app.UseModel(MakeDemoScene());}
-    static void UseRawImport(EditorApp& app){auto model=ImportScene(app.model_.source);RemoveReferenceImagePlanes(model);app.UseModel(std::move(model));}
+    static void UseRawImport(EditorApp& app){auto model=ImportScene(app.model_.source);app.UseModel(std::move(model));}
     static int SelectedBone(const EditorApp& app){return app.selectedBone_;}
+    static bool Checking(const EditorApp& app){return app.Checking();}
+    static bool Weights(const EditorApp& app){return app.options_.weights;}
+    static int SelectedEffect(const EditorApp& app){return app.selectedEffect_;}
+    static void WeightView(EditorApp& app,bool show){app.options_.weights=show;}
+    static void Preview(EditorApp& app,RigCheck check,double time){
+        app.PreviewCheck(check,0,check==RigCheck::Legs?app.T("무릎 굽히기","Knee lift"):check==RigCheck::Wave?app.T("손 흔들기","Wave"):app.T("팔 올리기","Arm raise"));
+        app.check_.time=time;app.check_.playing=false;
+    }
+    static void Keep(EditorApp& app){app.FinishCheck(true);}
+    static void ClosePreview(EditorApp& app){app.FinishCheck(false);}
+    static void Default(EditorApp& app){app.LoadDefaultCharacter();}
+    static size_t Affected(EditorApp& app){return app.renderer_.WeightedVertices(app.selectedBone_);}
     static bool Error(const EditorApp& app){return app.error_;}
     static void Redo(EditorApp& app){app.Redo();}
     static const ModelAsset& Model(const EditorApp& app){return app.model_;}
@@ -42,7 +54,34 @@ struct EditorAppTestAccess {
     static bool ChatVisible(const EditorApp& app){return app.showChat_;}
     static void SelectHand(EditorApp& app){const auto& bones=app.model_.skeleton.bones;auto hand=std::find_if(bones.begin(),bones.end(),[](const auto& bone){return bone.name=="RightHand";});if(hand!=bones.end())app.selectedBone_=static_cast<int>(hand-bones.begin());}
     static void Undo(EditorApp& app){app.Undo();}
-    static void Workspace(EditorApp& app,int mode){app.SelectWorkspace(mode);}
+    static void Workspace(EditorApp& app,int mode){app.SelectTarget(static_cast<EditorApp::Target>(mode));}
+    static bool Review(const EditorApp& app){return app.review_.active;}
+    static void Seek(EditorApp& app,double t){app.SeekDisplay(t);}
+    static double Display(const EditorApp& app){return app.DisplayTime();}
+    static void ChangePreview(EditorApp& app,int index){app.SelectReviewClip(index);app.camera_.yaw+=.65f;}
+    static void MoveHand(EditorApp& app,XMFLOAT3 delta,bool begin){
+        app.tool_=EditorApp::Tool::Move;
+        if(begin)app.RememberEdit();
+        const int i=app.selectedBone_;
+        const auto parent=XMLoadFloat4x4(&app.pose_.global.at(app.model_.skeleton.bones.at(i).parent));
+        app.edit_=TranslateInWorld(app.pose_.local.at(i),parent,delta);
+        app.CommitViewportPose(parent);
+    }
+    static void AddProp(EditorApp& app){app.AddShape(Primitive::Cube);}
+    static void PlaceRoot(EditorApp& app){app.SelectNode(static_cast<int>(app.model_.objects.front().root));}
+    static bool Placing(const EditorApp& app){return app.target_==EditorApp::Target::Object;}
+    static void AddBoundEffect(EditorApp& app){
+        EffectData e;e.id="test-bound-effect";e.clipId=app.Clip().id;e.name="Sample";
+        app.model_.effects.push_back(e);
+    }
+    static void DeleteClip(EditorApp& app){app.Dispatch("delete_clip");}
+    static bool HasKey(const EditorApp& app,double at){
+        for(const auto& track:app.model_.clips.at(app.selectedClip_).tracks)
+            if(track.bone==static_cast<uint32_t>(app.selectedBone_))
+                for(const auto& key:track.rotations)if(std::abs(key.time-at)<1.e-5)return true;
+        return false;
+    }
+    static bool EffectTarget(const EditorApp& app){return app.target_==EditorApp::Target::Effect;}
     static void OpenUnsaved(EditorApp& app){app.dirty_=true;app.RequestClose();}
     static bool Dirty(const EditorApp& app){return app.dirty_;}
     static void PrepareSave(EditorApp& app,const std::filesystem::path& path){app.projectPath_=path;app.dirty_=true;}
@@ -165,6 +204,272 @@ int main() {
             };
             for(int i=0;i<3;++i)tick();saveImage("ui-default-character.rgba");
             {
+                // Walk through the first session with pointer / key events at
+                // 1440 x 900. Do not set selections or pose data directly.
+                using A=EditorAppTestAccess;
+                auto click=[&](float x,float y){
+                    mouse={x,y};tick();
+                    io.AddMouseButtonEvent(0,true);tick();
+                    io.AddMouseButtonEvent(0,false);tick();tick();
+                };
+                auto key=[&](ImGuiKey k,bool ctrl=false){
+                    if(ctrl){io.AddKeyEvent(ImGuiMod_Ctrl,true);io.AddKeyEvent(ImGuiKey_LeftCtrl,true);}
+                    io.AddKeyEvent(k,true);tick();io.AddKeyEvent(k,false);
+                    if(ctrl){io.AddKeyEvent(ImGuiKey_LeftCtrl,false);io.AddKeyEvent(ImGuiMod_Ctrl,false);}
+                    tick();tick();
+                };
+                auto name=[&]{return A::Model(app).skeleton.bones.at(A::SelectedBone(app)).name;};
+                auto find=[&](const char* query,int down=0){
+                    key(ImGuiKey_F,true);
+                    Check(io.WantTextInput,"Ctrl+F focuses the scene search");
+                    io.AddInputCharactersUTF8(query);tick();tick();
+                    for(int row=0;row<down;++row)key(ImGuiKey_DownArrow);
+                    saveImage("ui-search.rgba");
+                    key(ImGuiKey_Enter);
+                };
+                click(66,532);
+                Check(A::Checking(app)&&A::Display(app)>0,"Clicking arm raise starts a check");
+                key(ImGuiKey_Space);
+                const auto stopped=A::Display(app);tick();
+                Check(A::Display(app)==stopped,"Space pauses a rig check");
+                click(936,78);
+                Check(A::Weights(app)&&A::Affected(app)>0,"Toolbar shows the selected sleeve weights");
+                key(ImGuiKey_Space,true);
+                Check(A::Review(app)&&A::Checking(app),"Open the temporary check in Preview");
+                key(ImGuiKey_Escape);
+                Check(!A::Review(app)&&A::Checking(app)&&A::Display(app)==stopped,"Preview restores the paused check");
+                click(936,78);
+                key(ImGuiKey_Escape);
+                Check(!A::Checking(app)&&!A::Weights(app)&&!A::Dirty(app),"Checking the skeleton leaves the original intact");
+
+                find("손",2);
+                Check(name()=="RightHand","Arrow navigation reaches the right hand in Korean");
+                key(ImGuiKey_W);
+                const auto origin=A::BonePosition(app);
+                const auto area=A::ViewportRect(app);
+                const auto& camera=A::Camera(app);
+                const auto projected=ProjectPoint(origin,camera.View()*camera.Projection(area.GetWidth()/area.GetHeight()),
+                                                  area.GetWidth(),area.GetHeight());
+                Check(projected.visible&&A::ToolIndex(app)==0,"Move handle is visible for the hand");
+                mouse={area.Min.x+projected.pixel.x,area.Min.y+projected.pixel.y};tick();
+                saveImage("ui-move-handle.rgba");
+                io.AddMouseButtonEvent(0,true);tick();
+                for(int i=0;i<4;++i){mouse.x+=2;mouse.y-=6;tick();}
+                io.AddMouseButtonEvent(0,false);tick();tick();
+                const auto moved=A::BonePosition(app);
+                saveImage("ui-ik-drag.rgba");
+                Check(name()=="RightHand"&&moved.y>origin.y+.03f&&A::Model(app).clips.front().tracks.size()==3,
+                    "Dragging the wrist in Move creates three IK rotation channels");
+                key(ImGuiKey_Z,true);
+                Check(A::Model(app).clips.front().tracks.empty()&&std::abs(A::BonePosition(app).y-origin.y)<1.e-4f,
+                    "Ctrl+Z cancels the entire mouse gesture");
+
+                click(80,629);
+                Check(A::Checking(app),"Wave is available after the edit");
+                click(495,704);
+                Check(!A::Checking(app)&&A::Clips(app)==2,"Add clip turns the wave into a motion");
+                click(1410,113);
+                Check(ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId),"Joint dropdown opens by mouse");
+                io.AddInputCharactersUTF8("오른손");tick();tick();
+                saveImage("ui-joint-picker.rgba");
+                key(ImGuiKey_Enter);
+                Check(name()=="RightHand"&&!ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId),"Pick the hand in the filtered inspector");
+                find("right hand");
+                Check(name()=="RightHand","Find normalized original joint names");
+                clickTab("###Effects");
+                Check(name()=="RightHand","Opening Effects keeps the selected hand");
+                saveImage("ui-preset-picker.rgba");
+                click(49,757);
+                Check(A::Effects(app).size()==1&&A::Effects(app)[0].bone==static_cast<uint32_t>(A::SelectedBone(app))&&
+                      A::Effects(app)[0].clipId==A::Model(app).clips.back().id,"Preset click attaches to the hand and active wave");
+                key(ImGuiKey_Space);
+                const auto startFx=A::Effects(app)[0];
+                auto range=[&](float start,float stop,bool cancel=false){
+                    mouse={start,831};tick();io.AddMouseButtonEvent(0,true);tick();
+                    for(int i=1;i<=5;++i){mouse.x=start+(stop-start)*i/5;tick();}
+                    if(cancel)key(ImGuiKey_Escape);
+                    io.AddMouseButtonEvent(0,false);tick();tick();
+                };
+                range(404,536,true);
+                Check(A::Effects(app)[0].start==startFx.start,"Escape cancels the range drag");
+                range(404,536);
+                Check(std::abs(A::Effects(app)[0].start-.5)<.02,"Trim an effect at its left handle");
+                range(1039,906);
+                const auto trimmed=A::Effects(app)[0];
+                Check(std::abs(trimmed.end-1.9)<.02,"Trim at the right handle");
+                range(700,753);
+                const auto movedFx=A::Effects(app)[0];
+                Check(std::abs(movedFx.start-.7)<.02&&std::abs((movedFx.end-movedFx.start)-(trimmed.end-trimmed.start))<1e-6,
+                      "Move the effect body without changing its length");
+                key(ImGuiKey_Z,true);
+                Check(A::SelectedEffect(app)==0&&A::Effects(app)[0].start==trimmed.start,"One undo per range drag keeps selection");
+                key(ImGuiKey_Y,true);
+                Check(A::Effects(app)[0].start==movedFx.start,"Redo the effect range");
+                key(ImGuiKey_Z,true);key(ImGuiKey_Z,true);key(ImGuiKey_Z,true);
+                Check(A::Effects(app)[0].start==startFx.start&&A::Effects(app)[0].end==startFx.end&&name()=="RightHand",
+                      "Undo all range edits restores timing and hand attachment");
+                click(670,732);
+                mouse={4,70};tick();tick();saveImage("ui-wave-particles.rgba");
+                key(ImGuiKey_Space,true);
+                Check(A::Review(app),"Keyboard enters the clean view");
+                key(ImGuiKey_Space);
+                mouse={4,70};tick();saveImage("ui-wave-fx-review.rgba");
+                key(ImGuiKey_Escape);
+                find("왼 발");
+                Check(name()=="LeftFoot","Localized search ignores internal spaces");
+                clickTab("###Effects");
+                Check(name()=="LeftFoot"&&A::EffectTarget(app)&&A::SelectedEffect(app)<0,
+                      "An existing hand effect cannot steal the selected foot");
+                click(49,757);
+                Check(A::Effects(app).size()==2&&A::Effects(app)[1].bone==static_cast<uint32_t>(A::SelectedBone(app))&&
+                      A::Effects(app)[0].bone!=A::Effects(app)[1].bone,"Two independent attachments");
+                const auto sample=std::filesystem::current_path()/"test-output"/"first-session.lunaflow";
+                A::PrepareSave(app,sample);key(ImGuiKey_S,true);
+                const auto file=LoadProject(sample);
+                Check(!A::Dirty(app)&&file.model.effects.size()==2&&file.model.clips.size()==2&&
+                      file.model.skeleton.bones.at(file.model.effects[1].bone).name=="LeftFoot",
+                      "Save and reopen the gesture with its attachments");
+                const auto raw=A::Model(app).source;
+                const auto sceneBefore=EditStateFingerprint(A::Model(app));
+                auto popup=[](const char* id)->ImGuiWindow*{
+                    for(auto* window:ImGui::GetCurrentContext()->Windows)
+                        if(window->Active&&std::strstr(window->Name,id))return window;
+                    return nullptr;
+                };
+                A::MarkDirty(app);
+                app.QueueFile(sample);tick();tick();
+                Check(popup("###Unsaved"),"Dropping a project asks before replacing edits");
+                key(ImGuiKey_Escape);
+                Check(!popup("###Unsaved")&&A::Dirty(app)&&!app.WantQuit()&&
+                      EditStateFingerprint(A::Model(app))==sceneBefore,"Escape keeps the edited scene");
+                A::Default(app);tick();app.QueueFile(sample);tick();tick();
+                Check(!A::Error(app)&&!A::Dirty(app)&&A::Effects(app).size()==2&&A::Model(app).clips.size()==2,
+                      "Drop the saved project to reopen it");
+                app.QueueFile(raw);tick();tick();tick();
+                Check(popup("###FbxImport"),"Dropped FBX opens import options");
+                saveImage("ui-drop.rgba");
+                key(ImGuiKey_Escape);
+                Check(!popup("###FbxImport")&&!A::Dirty(app)&&A::Effects(app).size()==2,
+                      "Escape cancels a file drop");
+                const auto invalid=sample.parent_path()/L"잘못된 프로젝트.lunaflow";
+                {std::ofstream bad(invalid);bad<<"{}";}
+                app.QueueFile(invalid);tick();
+                Check(A::Error(app)&&!A::Dirty(app)&&A::Effects(app).size()==2,
+                      "An unreadable dropped project cannot replace the current scene");
+                app.QueueFile(raw);app.QueueFile(sample);tick();
+                Check(A::Error(app)&&!A::Dirty(app)&&!popup("###FbxImport"),"Multiple dropped files are rejected");
+                const auto prop=sample.parent_path()/L"작은 소품.OBJ";
+                {std::ofstream obj(prop);obj<<"o Prop\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";}
+                const size_t objects=A::Model(app).objects.size();
+                app.QueueFile(prop);tick();tick();tick();
+                const auto chooser=popup("###FbxImport");
+                Check(chooser,"OBJ with Korean path and uppercase suffix can be dropped");
+                ImGui::ActivateItemByID(ImHashStr("###FbxObject",0,chooser->ID));tick();tick();
+                Check(!A::Error(app)&&A::Model(app).objects.size()==objects+1&&A::Dirty(app)&&A::Effects(app).size()==2,
+                      "Adding an OBJ from Explorer preserves the existing character and effects");
+                key(ImGuiKey_Z,true);
+                Check(A::Model(app).objects.size()==objects&&A::Effects(app).size()==2,"Undo the dropped prop");
+                app.QueueFile(raw);tick();tick();tick();
+                const auto importer=popup("###FbxImport");Check(importer,"Dropped FBX can be reopened");
+                ImGui::ActivateItemByID(ImHashStr("###FbxCharacter",0,importer->ID));tick();tick();
+                Check(popup("###Unsaved")&&A::Dirty(app),"Opening a dropped model protects unsaved edits");
+                key(ImGuiKey_Escape);
+                Check(A::Effects(app).size()==2&&A::Dirty(app),"Cancelled import preserves edits");
+                std::cout<<"PASS pointer / keyboard, check, IK, effect range, undo, save, reopen and file drop\n"<<std::flush;
+                A::Default(app);mouse={4,70};tick();tick();tick();
+            }
+            {
+                using A=EditorAppTestAccess;
+                const auto before=EditStateFingerprint(A::Model(app));
+                const auto count=A::Model(app).clips.size();
+                const int joint=A::SelectedBone(app);
+                A::PauseAt(app,.25);
+                A::Preview(app,RigCheck::Arms,.8);tick();tick();
+                Check(A::Checking(app)&&A::Affected(app)>0&&A::Time(app)==.25,"Check uses a temporary pose without changing the timeline");
+                saveImage("ui-check-arms.rgba");
+                A::WeightView(app,true);tick();tick();saveImage("ui-weight-arm.rgba");
+                A::Preview(app,RigCheck::Legs,.8);tick();tick();saveImage("ui-weight-leg.rgba");
+                A::WeightView(app,false);
+                io.AddKeyEvent(ImGuiKey_K,true);tick();io.AddKeyEvent(ImGuiKey_K,false);tick();
+                io.AddKeyEvent(ImGuiKey_Escape,true);tick();io.AddKeyEvent(ImGuiKey_Escape,false);tick();
+                Check(!A::Checking(app)&&A::Time(app)==.25&&A::SelectedBone(app)==joint&&!A::Dirty(app)&&EditStateFingerprint(A::Model(app))==before,
+                    "Preview rejects key edits and Esc returns to the untouched project");
+                A::PlaceRoot(app);tick();const int root=A::SelectedBone(app);
+                A::Preview(app,RigCheck::Legs,.8);tick();A::ClosePreview(app);tick();
+                Check(A::Placing(app)&&A::SelectedBone(app)==root&&A::ToolIndex(app)==0,"Cancel restores the placement target and tool");
+                A::Workspace(app,1);
+                A::Preview(app,RigCheck::Wave,1.0);A::Keep(app);tick();tick();
+                Check(A::Model(app).clips.size()==count+1&&A::Dirty(app)&&A::Time(app)==1.0,"Keep preview creates an editable clip at the chosen time");
+                saveImage("ui-wave.rgba");
+                const auto editCamera=A::Camera(app);const int selected=A::SelectedBone(app);
+                const auto wave=EditStateFingerprint(A::Model(app));
+                clickTab("###Preview");A::Seek(app,1.0);tick();tick();saveImage("ui-review-wave.rgba");
+                auto press=[&](ImGuiKey key){io.AddKeyEvent(key,true);tick();io.AddKeyEvent(key,false);tick();};
+                press(ImGuiKey_RightArrow);
+                Check(std::abs(A::Display(app)-(1.+1./A::Fps(app)))<1.e-5&&A::Time(app)==1,"Preview frame stepping leaves edit playhead alone");
+                A::ChangePreview(app,0);tick();press(ImGuiKey_K);press(ImGuiKey_Escape);
+                Check(!A::Review(app)&&A::Camera(app).yaw==editCamera.yaw&&A::SelectedBone(app)==selected&&A::Time(app)==1&&
+                    EditStateFingerprint(A::Model(app))==wave,"Preview clip, camera and hotkeys cannot edit the project");
+                tick();tick();
+                // Send actual pointer events through the selected-joint row.
+                auto dragKey=[&](float from,float to,bool cancel){
+                    ImGuiWindow* lane=nullptr;
+                    for(auto* w:ImGui::GetCurrentContext()->Windows)if(w->Active&&std::strstr(w->Name,"/timeline_"))lane=w;
+                    Check(lane!=nullptr,"Timeline child is visible");
+                    const float start=lane->InnerRect.Min.x+138,span=lane->InnerRect.GetWidth()-157;
+                    const float y=lane->InnerRect.Max.y-30;
+                    auto pixel=[&](float t){return ImVec2(start+span*t/static_cast<float>(A::Duration(app)),y);};
+                    mouse=pixel(from);tick();io.AddMouseButtonEvent(0,true);tick();
+                    Check(std::abs(A::SelectedKey(app)-from)<.0001,"Picking a joint key by position");
+                    mouse=pixel(to);tick();tick();
+                    Check(A::HasKey(app,from),"Dragging shows a ghost before committing");
+                    if(cancel)press(ImGuiKey_Escape);
+                    io.AddMouseButtonEvent(0,false);tick();tick();
+                };
+                Check(A::HasKey(app,.45)&&!A::HasKey(app,1),"Sample motion has an open span for dragging");
+                const auto keyCount=A::BoneKeys(app);
+                dragKey(.45f,1.f,true);
+                Check(A::HasKey(app,.45)&&!A::HasKey(app,1)&&std::abs(A::Time(app)-.45)<1.e-5,"Escape cancels the pending drag");
+                dragKey(.3f,.15f,false);
+                Check(A::Error(app)&&A::BoneKeys(app)==keyCount&&A::HasKey(app,.3)&&A::HasKey(app,.15),"Dropping on another key preserves both");
+                dragKey(.45f,1.f,false);
+                Check(!A::Error(app)&&A::BoneKeys(app)==keyCount&&!A::HasKey(app,.45)&&A::HasKey(app,1),"Dropping snaps one key to a frame");
+                A::Undo(app);tick();
+                Check(A::HasKey(app,.45)&&!A::HasKey(app,1),"One undo reverses the whole drag");
+                mouse={4,70};
+                A::Undo(app);tick();Check(A::Model(app).clips.size()==count,"Undo removes just the retained sample");
+                A::Redo(app);tick();Check(A::Model(app).clips.size()==count+1,"Redo restores the retained sample");
+                A::AddBoundEffect(app);A::DeleteClip(app);tick();
+                Check(A::Clips(app)==count&&A::Effects(app).empty(),"Deleting a clip also removes its effect");
+                A::Undo(app);tick();
+                Check(A::Clips(app)==count+1&&A::Effects(app).size()==1&&
+                      A::Effects(app)[0].clipId==A::Model(app).clips.back().id,"Undo restores a clip and its effect binding");
+                A::Default(app);tick();
+                A::SelectHand(app);tick();
+                const auto restHand=A::BonePosition(app);
+                A::MoveHand(app,{.04f,.06f,-.02f},true);tick();
+                A::MoveHand(app,{.02f,.05f,-.04f},false);tick();
+                const auto moved=A::BonePosition(app);
+                Check(std::abs(moved.y-restHand.y-.11f)<.0005f&&A::Model(app).clips.front().tracks.size()==3,
+                      "Two IK updates bend the chain");
+                saveImage("ui-hand-ik.rgba");
+                A::Undo(app);tick();
+                Check(A::Model(app).clips.front().tracks.empty()&&std::abs(A::BonePosition(app).y-restHand.y)<.0001f,
+                      "A single undo restores the entire IK gesture");
+                const auto props=A::Model(app).objects.size();
+                const auto priorHand=A::SelectedBone(app);
+                A::AddProp(app);tick();
+                Check(A::Placing(app)&&A::Model(app).objects.size()==props+1,"Adding a prop selects its placement");
+                A::Undo(app);tick();
+                Check(!A::Placing(app)&&A::SelectedBone(app)==priorHand&&A::Model(app).objects.size()==props,
+                      "Undoing a prop restores the previous joint selection");
+                A::Default(app);tick();
+                app.SetLanguage(false);for(int n=0;n<3;++n)frame(1000,700,false,n==2);
+                saveImage("ui-compact-en.rgba");
+                A::Preview(app,RigCheck::Legs,.8);tick();tick();saveImage("ui-check-compact.rgba");
+                A::ClosePreview(app);app.SetLanguage(true);for(int n=0;n<3;++n)frame(1440,900,false,n==2);
+            }
+            {
                 // AI replies can take minutes; idle frames, playback and the thinking view must never look like a scene edit.
                 using A=EditorAppTestAccess;const auto before=EditStateFingerprint(A::Model(app));
                 A::BeginThinking(app);
@@ -183,38 +488,70 @@ int main() {
                 Check(NeedsAutoRig(EditorAppTestAccess::Model(app))&&notice()!=nullptr,"Library offers auto-rig for an unrigged character");
                 ImGui::ActivateItemByID(ImHashStr("###AutoRig",0,notice()->ID));tick();tick();tick();
                 Check(!NeedsAutoRig(EditorAppTestAccess::Model(app))&&!EditorAppTestAccess::Error(app),"Auto rig button rigs the character");
-                Check(EditorAppTestAccess::Model(app).skeleton.bones.at(static_cast<size_t>(EditorAppTestAccess::SelectedBone(app))).name=="Hips"&&TabSelected("###Hierarchy"),"Auto rig reveals the new skeleton with its root selected");
-                Check(EditorAppTestAccess::Model(app).meshes.size()==meshes&&EditorAppTestAccess::Dirty(app)&&notice()==nullptr,"Auto rig keeps every mesh, marks the scene modified and dismisses the prompt");
+                Check(EditorAppTestAccess::Model(app).skeleton.bones.at(static_cast<size_t>(EditorAppTestAccess::SelectedBone(app))).name=="Hips"&&TabSelected("###Motions"),"Auto rig reveals the new skeleton with its root selected");
+                Check(EditorAppTestAccess::Model(app).meshes.size()+1==meshes&&EditorAppTestAccess::Dirty(app)&&notice()==nullptr,"Auto rig excludes just the modeling sheet and dismisses the prompt");
+                Check(EditorAppTestAccess::Model(app).skeleton.bones.size()==27,"No orphan reference sheet node in manual auto rig");
                 saveImage("ui-auto-rig.rgba");
                 EditorAppTestAccess::Undo(app);tick();
-                Check(NeedsAutoRig(EditorAppTestAccess::Model(app))&&notice()!=nullptr,"Undo restores the unrigged mesh");
+                Check(NeedsAutoRig(EditorAppTestAccess::Model(app))&&EditorAppTestAccess::Model(app).meshes.size()==meshes&&notice()!=nullptr,"Undo restores the unrigged mesh and modeling sheet");
                 EditorAppTestAccess::Redo(app);tick();
                 Check(!NeedsAutoRig(EditorAppTestAccess::Model(app))&&notice()==nullptr,"Redo re-applies the auto rig");
+            }
+            {
+                // Client size after Windows title bar and taskbar, including
+                // laptop displays with a reduced logical height at high DPI.
+                struct Case {int w,h;float dpi;const char* image;};
+                using A=EditorAppTestAccess;
+                A::Default(app);tick();tick();
+                for(const auto& c:{Case{884,556,1.f,"ui-minimum.rgba"},
+                                   Case{1366,650,1.25f,"ui-laptop.rgba"},
+                                   Case{1280,645,1.5f,"ui-laptop150.rgba"},
+                                   Case{1920,970,2.f,"ui-short200.rgba"}}){
+                    ConfigureUiTheme(c.dpi);
+                    for(bool ko:{false,true}){
+                        app.SetLanguage(ko);
+                        for(int i=0;i<3;++i)frame(c.w,c.h,false,i==2);
+                        if(ko)saveImage(c.image);
+                        const auto area=A::ViewportRect(app);
+                        Check(area.GetWidth()>=c.dpi*350&&area.GetHeight()>=c.dpi*135,
+                              "Viewport stays usable on short laptop displays");
+                        for(auto* w:ImGui::GetCurrentContext()->Windows){
+                            if(!w->Active||!w->ParentWindow||w->Hidden)continue;
+                            const auto dx=w->DC.CursorMaxPos.x-w->InnerRect.Max.x;
+                            if(dx>c.dpi*2.f){std::cerr<<w->Name<<" overflow "<<dx<<"\n";throw std::runtime_error("Panel content exceeds its visible width");}
+                        }
+                        A::Preview(app,RigCheck::Legs,.8);tick();tick();
+                        if(ko&&c.w==1280)saveImage("ui-short-check.rgba");
+                        A::ClosePreview(app);tick();tick();
+                    }
+                }
+                ConfigureUiTheme(1);
+                app.SetLanguage(true);for(int i=0;i<3;++i)frame(1440,900,false,i==2);
             }
             EditorAppTestAccess::UseDemo(app);
             for(bool korean:{true,false}){
                 app.SetLanguage(korean);
                 for(const auto size:{ImVec2{1440,900},ImVec2{1000,700},ImVec2{1920,1080}}){
                     for(int i=0;i<3;++i)frame(static_cast<int>(size.x),static_cast<int>(size.y),i>0,i==2);
-                    clickTab("###VFX");Check(TabSelected("###Effects"),"VFX workspace opens the effects list");
-                    clickTab("###Hierarchy");Check(TabSelected("###VFX"),"Library navigation leaves the workspace unchanged");
-                    clickTab("###VFX");Check(TabSelected("###Effects"),"Clicking the active workspace restores its tools");
-                    clickTab("###Scene");Check(TabSelected("###Hierarchy"),"Scene workspace opens the hierarchy");
-                    clickTab("###Asset");clickTab("###Animation");Check(TabSelected("###Motions"),"Animation workspace opens motions");
+                    Check(FindTabBar("###Edit")->Tabs.Size==2,"Only Edit and Preview are top-level views.");
+                    clickTab("###Effects");Check(TabSelected("###Edit")&&EditorAppTestAccess::EffectTarget(app),"Effect tools share the editor");
+                    clickTab("###Preview");Check(EditorAppTestAccess::Review(app),"Preview opens without replacing the asset");
+                    clickTab("###Edit");Check(!EditorAppTestAccess::Review(app)&&TabSelected("###Effects"),"Editor restores the current inspector");
+                    clickTab("###Asset");clickTab("###Motions");Check(!EditorAppTestAccess::EffectTarget(app),"Clips restore joint editing");
                 }
             }
             app.SetLanguage(true);for(int i=0;i<3;++i)frame(1440,900,false,i==2);
-            clickTab("###Hierarchy");saveImage("ui-preview.rgba");
+            clickTab("###Preview");saveImage("ui-preview.rgba");clickTab("###Edit");
             clickTab("###Effects");
             ImGui::ActivateItemByID(ImHashStr("###AddParticles",0,FindTab("###Effects").ID));tick();tick();tick();
-            Check(TabSelected("###VFX")&&TabSelected("###Effects"),"Adding an effect opens the VFX workspace and effects list");
+            Check(TabSelected("###Edit")&&TabSelected("###Effects"),"Adding an effect opens its tools within the editing view");
             Check(EditorAppTestAccess::Effects(app).size()==1&&EditorAppTestAccess::Effects(app)[0].type==EffectType::Particles,"Manual creation adds an editable particle system");
             EditorAppTestAccess::SelectHand(app);
             // Local generation lives in the unified VFX AI panel and replies in its conversation.
             auto vfxItem=[&](const char* id){
                 ImGuiWindow* panel=nullptr;
                 for(auto* window:ImGui::GetCurrentContext()->Windows)if(const char* leaf=std::strrchr(window->Name,'/');window->Active&&leaf&&std::strncmp(leaf,"/vfx-agent_",11)==0)panel=window;
-                Check(panel!=nullptr,"VFX workspace shows the VFX AI panel");return ImHashStr(id,0,panel->ID);
+                Check(panel!=nullptr,"Selecting an effect shows the VFX AI panel");return ImHashStr(id,0,panel->ID);
             };
             const size_t vfxMessages=EditorAppTestAccess::VfxMessages(app);
             EditorAppTestAccess::SetPrompt(app,"파란 마법 파티클, 초당 80개, 수명 1.5초");tick();
@@ -283,7 +620,7 @@ int main() {
             ImGuiWindow* fbxPopup=nullptr;for(auto* window:ImGui::GetCurrentContext()->Windows)if(window->Active&&std::strstr(window->Name,"###FbxImport"))fbxPopup=window;
             Check(fbxPopup!=nullptr&&fbxPopup->Size.x<io.DisplaySize.x&&fbxPopup->Size.y<io.DisplaySize.y,"FBX import modes fit in their dialog");
             saveImage("ui-fbx-import.rgba");
-            ImGui::ActivateItemByID(ImHashStr("취소",0,fbxPopup->ID));tick();tick();
+            ImGui::ActivateItemByID(ImHashStr("###FbxCancel",0,fbxPopup->ID));tick();tick();
             Check(!ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopupId),"FBX chooser can be dismissed without importing or changing the scene");
             const auto beforeAdaptClips=EditorAppTestAccess::Clips(app);EditorAppTestAccess::OpenAdaptation(app);tick();tick();
             ImGuiWindow* adaptation=nullptr;for(auto* window:ImGui::GetCurrentContext()->Windows)if(window->Active&&std::strstr(window->Name,"###Proportions"))adaptation=window;

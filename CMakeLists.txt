@@ -24,10 +24,15 @@ FetchContent_Declare(assimp URL https://github.com/assimp/assimp/archive/refs/ta
 FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
   URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 FetchContent_MakeAvailable(assimp json)
+include(cmake/AssimpFbxCurves.cmake)
 
 add_library(lunaflow_core
   LunaFlow/Core/MotionRetarget.cpp LunaFlow/Core/MotionRetarget.h
+  LunaFlow/Core/HumanoidMap.cpp LunaFlow/Core/HumanoidMap.h
+  LunaFlow/Core/LimbIK.cpp LunaFlow/Core/LimbIK.h
   LunaFlow/Core/AutoRig.cpp LunaFlow/Core/AutoRig.h
+  LunaFlow/Core/DefaultCharacterRig.cpp LunaFlow/Core/HumanoidSkin.cpp LunaFlow/Core/SkinContact.cpp
+  LunaFlow/Core/RigChecks.cpp LunaFlow/Core/RigFit.h
   LunaFlow/Core/Particles.cpp LunaFlow/Core/Particles.h
   LunaFlow/Core/Animation.cpp LunaFlow/Core/SceneImporter.cpp LunaFlow/Core/ClipIO.cpp
   LunaFlow/Core/DemoScene.cpp LunaFlow/Core/Scene.h LunaFlow/Core/Primitives.cpp LunaFlow/Core/Primitives.h
@@ -57,7 +62,9 @@ target_link_libraries(lunaflow_gizmo PUBLIC lunaflow_imgui)
 add_library(lunaflow_editor LunaFlow/App/EditorApp.cpp LunaFlow/App/EditorApp.h
   LunaFlow/App/EditorMenus.cpp LunaFlow/App/EditorPanels.cpp LunaFlow/App/EditorViewport.cpp LunaFlow/App/EditorScene.cpp
   LunaFlow/App/EditorParticles.cpp LunaFlow/App/EditorCopilot.cpp LunaFlow/App/EditorFbx.cpp LunaFlow/App/EditorShortcuts.cpp
-  LunaFlow/App/UiTheme.cpp LunaFlow/App/UiTheme.h LunaFlow/App/UiFonts.h)
+  LunaFlow/App/UiTheme.cpp LunaFlow/App/UiTheme.h LunaFlow/App/UiFonts.h
+  LunaFlow/App/UiKit.cpp LunaFlow/App/UiKit.h LunaFlow/App/EditorRig.cpp
+  LunaFlow/App/EditorTimeline.cpp LunaFlow/App/EditorReview.cpp third_party/lucide/Strokes.inl)
 target_link_libraries(lunaflow_editor PUBLIC lunaflow_render lunaflow_imgui lunaflow_gizmo comdlg32 shell32)
 add_executable(LunaFlow WIN32 LunaFlow/App/main.cpp LunaFlow/App/LunaFlow.rc LunaFlow/App/Resource.h LunaFlow/README.ko.md LunaFlow/THIRD_PARTY_NOTICES.md LunaFlow/Assets/TeamC_MotionExample.json)
 target_link_libraries(LunaFlow PRIVATE lunaflow_editor)
@@ -71,6 +78,7 @@ add_custom_target(LunaFlowAssets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Assets/Characters" "$<TARGET_FILE_DIR:LunaFlow>/Characters"
   COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ImGuizmo/LICENSE" "$<TARGET_FILE_DIR:LunaFlow>/licenses/ImGuizmo.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "$<TARGET_FILE_DIR:LunaFlow>/licenses/DearImGui.txt"
+  COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/LICENSE" "$<TARGET_FILE_DIR:LunaFlow>/licenses/Lucide.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${assimp_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:LunaFlow>/licenses/Assimp.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${json_SOURCE_DIR}/LICENSE.MIT" "$<TARGET_FILE_DIR:LunaFlow>/licenses/JSON.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${assimp_SOURCE_DIR}/contrib/zlib/README" "$<TARGET_FILE_DIR:LunaFlow>/licenses/zlib.txt")
@@ -102,8 +110,12 @@ add_executable(LunaFlowAssetTests LunaFlow/Tests/AssetTests.cpp)
 target_link_libraries(LunaFlowAssetTests PRIVATE lunaflow_core)
 add_dependencies(LunaFlowAssetTests LunaFlowAssets)
 add_test(NAME LunaFlow.DefaultCharacter COMMAND LunaFlowAssetTests)
+# Optional local fixture sweep. No additional assets, tools or downloads for a normal build.
+add_executable(LunaFlowRigSamples EXCLUDE_FROM_ALL LunaFlow/Tests/RigSamples.cpp)
+target_link_libraries(LunaFlowRigSamples PRIVATE lunaflow_core)
+add_dependencies(LunaFlowRigSamples LunaFlowAssets)
 if(MSVC)
-  foreach(t lunaflow_core lunaflow_render lunaflow_imgui lunaflow_editor LunaFlow LunaFlowTests LunaFlowUiTests LunaFlowAssetTests)
+  foreach(t lunaflow_core lunaflow_render lunaflow_imgui lunaflow_editor LunaFlow LunaFlowTests LunaFlowUiTests LunaFlowAssetTests LunaFlowRigSamples)
     target_compile_options(${t} PRIVATE /utf-8 /W4 /permissive-)
   endforeach()
 endif()

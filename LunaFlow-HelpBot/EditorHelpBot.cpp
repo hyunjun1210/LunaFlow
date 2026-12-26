@@ -9,7 +9,7 @@
 
 namespace LunaFlow {
 namespace {
-constexpr ImVec4 Violet{.72f,.58f,1,1},Teal{.41f,.79f,.70f,1},Warning{1,.70f,.35f,1};
+constexpr ImVec4 UserLabel{.76f,.81f,.87f,1},Teal{.41f,.79f,.70f,1},Warning{1,.70f,.35f,1};
 bool Blank(const std::string& text){return text.find_first_not_of(" \t\r\n")==std::string::npos;}
 std::string Trimmed(const std::string& text){
     const auto first=text.find_first_not_of(" \t\r\n");if(first==std::string::npos)return {};
@@ -38,7 +38,7 @@ int Chips(const std::vector<std::string>& labels,const char* id){
 void Pulse(){
     const float line=ImGui::GetTextLineHeight();const ImVec2 p=ImGui::GetCursorScreenPos();
     const float pulse=.5f+.5f*std::sin(static_cast<float>(ImGui::GetTime())*3.2f);
-    ImGui::GetWindowDrawList()->AddCircleFilled({p.x+line*.5f,p.y+line*.5f},line*(.20f+.10f*pulse),ImGui::GetColorU32(ImVec4{.72f,.58f,1,.55f+.45f*pulse}));
+    ImGui::GetWindowDrawList()->AddCircleFilled({p.x+line*.5f,p.y+line*.5f},line*(.20f+.10f*pulse),ImGui::GetColorU32(ImVec4{.48f,.84f,.75f,.55f+.45f*pulse}));
     ImGui::Dummy({line,line});ImGui::SameLine(0,ImGui::GetStyle().ItemInnerSpacing.x);
 }
 }
@@ -70,8 +70,9 @@ void EditorApp::StopHelpBot(){
 }
 Json EditorApp::HelpAppContext() const{
     Json context;
-    const char* workspaces[]={"Scene","Animation","VFX"};
-    context["workspace"]=workspaces[std::clamp(workspace_,0,2)];
+    // Keep the existing agent contract, while exposing the unified editor's view.
+    context["workspace"]=target_==Target::Effect?"VFX":target_==Target::Object?"Scene":"Animation";
+    context["view"]=review_.active?"Preview":"Edit";
     context["uiLanguage"]=settings_.korean?"ko":"en";
     context["characterFile"]=model_.source.empty()?std::string("(none)"):model_.source.filename().u8string();
     context["projectFile"]=projectPath_.empty()?std::string("(unsaved project)"):projectPath_.filename().u8string();
@@ -180,7 +181,7 @@ void EditorApp::HelpBotWindow(){
     ImGui::BeginDisabled(s.active);
     auto segment=[&](const char* label,int mode,const char* tip){
         const bool selected=s.mode==mode;
-        ImGui::PushStyleColor(ImGuiCol_Button,selected?ImVec4{.38f,.28f,.70f,1}:ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
+        ImGui::PushStyleColor(ImGuiCol_Button,selected?ImVec4{.17f,.35f,.33f,1}:ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
         if(ImGui::Button(label)&&!selected){s.mode=mode;if(mode==0)s.configured=HelpBotAvailable();s.focusInput=true;}
         ImGui::PopStyleColor();
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort|ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",tip);
@@ -233,7 +234,7 @@ void EditorApp::HelpBotWindow(){
         const auto& m=s.messages[i];ImGui::PushID(static_cast<int>(i));
         auto* draw=ImGui::GetWindowDrawList();const float pad=UiScale(6),right=ImGui::GetCursorScreenPos().x+ImGui::GetContentRegionAvail().x;
         if(m.user){draw->ChannelsSplit(2);draw->ChannelsSetCurrent(1);ImGui::Dummy({0,pad*.5f});ImGui::Indent(pad);ImGui::BeginGroup();}
-        ImGui::TextColored(m.user?Violet:Teal,"%s",m.user?T("나","You"):T("LunaFlow 도우미","LunaFlow helper"));
+        ImGui::TextColored(m.user?UserLabel:Teal,"%s",m.user?T("나","You"):T("LunaFlow 도우미","LunaFlow helper"));
         if(!m.source.empty()){ImGui::SameLine();ImGui::TextDisabled("%s",m.source.c_str());}
         if(!m.user&&m.thought>=0){
             ImGui::SameLine();
@@ -243,7 +244,7 @@ void EditorApp::HelpBotWindow(){
         ImGui::PushTextWrapPos(m.user?right-pad-ImGui::GetWindowPos().x:0.0f);ImGui::TextUnformatted(m.text.c_str());ImGui::PopTextWrapPos();
         if(m.user){
             ImGui::EndGroup();ImGui::Unindent(pad);const ImVec2 a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
-            draw->ChannelsSetCurrent(0);draw->AddRectFilled({a.x-pad,a.y-pad*.5f},{right,b.y+pad*.5f},ImGui::GetColorU32(ImVec4{.20f,.17f,.32f,.85f}),UiScale(6));
+            draw->ChannelsSetCurrent(0);draw->AddRectFilled({a.x-pad,a.y-pad*.5f},{right,b.y+pad*.5f},ImGui::GetColorU32(ImVec4{.092f,.104f,.117f,1}),UiScale(6));
             draw->ChannelsMerge();ImGui::Dummy({0,pad*.5f});
         }else{
             ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -257,7 +258,7 @@ void EditorApp::HelpBotWindow(){
     if(s.active){
         // Placeholder answer while waiting, matching the animation AI: breathing dot, shimmering label and the real stage.
         ImGui::TextColored(Teal,"%s",T("LunaFlow 도우미","LunaFlow helper"));ImGui::SameLine();ImGui::TextDisabled("Copilot Studio");
-        Pulse();ShimmerText(T("생각 중…","Thinking…"),{.50f,.47f,.62f,1},{.97f,.95f,1,1});
+        Pulse();ShimmerText(T("생각 중…","Thinking…"),{.45f,.55f,.54f,1},{.88f,1,.97f,1});
         ImGui::SameLine();ImGui::TextDisabled(T("%.0f초","%.0fs"),s.elapsed);
         if(!s.stage.empty()){
             ImGui::Indent(line+style.ItemInnerSpacing.x);ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
@@ -286,7 +287,7 @@ void EditorApp::HelpBotWindow(){
         if(ImGui::Button(actionLabel,{actionWidth,inputHeight}))StopHelpBot();
     }else{
         ImGui::BeginDisabled(Blank(s.prompt.data()));
-        ImGui::PushStyleColor(ImGuiCol_Button,ImVec4{.38f,.28f,.70f,1});
+        ImGui::PushStyleColor(ImGuiCol_Button,ImVec4{.17f,.35f,.33f,1});
         if(ImGui::Button(actionLabel,{actionWidth,inputHeight})&&pending.empty())pending=s.prompt.data();
         ImGui::PopStyleColor();ImGui::EndDisabled();
     }

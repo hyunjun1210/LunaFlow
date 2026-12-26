@@ -82,7 +82,7 @@ template<class T> static void Put(std::vector<Key<T>>& keys, double time, const 
     if (it != keys.end() && std::abs(it->time - time) <= 1e-6) *it = {time, value};
     else keys.insert(it, {time, value});
 }
-void SetTransformKey(AnimationClip& clip, uint32_t bone, double time, const Transform& t) {
+static void WriteKey(AnimationClip& clip, uint32_t bone, double time, const Transform& t, bool rotationOnly) {
     if (!std::isfinite(time) || time < 0) throw std::runtime_error("Key time must be nonnegative and finite.");
     const float components[]={t.translation.x,t.translation.y,t.translation.z,t.scale.x,t.scale.y,t.scale.z,
         t.rotation.x,t.rotation.y,t.rotation.z,t.rotation.w};
@@ -92,9 +92,20 @@ void SetTransformKey(AnimationClip& clip, uint32_t bone, double time, const Tran
     XMFLOAT4 rotation; XMStoreFloat4(&rotation,XMQuaternionNormalize(q));
     auto it = std::find_if(clip.tracks.begin(), clip.tracks.end(), [bone](const BoneTrack& tr) { return tr.bone == bone; });
     if (it == clip.tracks.end()) { clip.tracks.push_back({bone}); it = clip.tracks.end() - 1; }
-    Put(it->positions, time, t.translation); Put(it->rotations, time, rotation); Put(it->scales, time, t.scale);
+    Put(it->rotations, time, rotation);
+    if(!rotationOnly){
+        Put(it->positions, time, t.translation);
+        Put(it->scales, time, t.scale);
+    }
     clip.duration = std::max(clip.duration, time);
     ++clip.revision;
+}
+void SetTransformKey(AnimationClip& clip,uint32_t bone,double time,const Transform& value) {
+    WriteKey(clip,bone,time,value,false);
+}
+void SetRotationKey(AnimationClip& clip,uint32_t bone,double time,const XMFLOAT4& rotation) {
+    Transform value;value.rotation=rotation;
+    WriteKey(clip,bone,time,value,true);
 }
 void DeleteTransformKey(AnimationClip& clip, uint32_t bone, double time) {
     bool changed=false;

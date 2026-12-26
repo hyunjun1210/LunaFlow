@@ -1,4 +1,5 @@
 #include "Core/Scene.h"
+#include "Core/SceneExporter.h"
 #include <assimp/Importer.hpp>
 #include <assimp/config.h>
 #include <assimp/material.h>
@@ -6,10 +7,13 @@
 #include <assimp/scene.h>
 #include <algorithm>
 #include <cfloat>
+#include <cctype>
 #include <cmath>
 #include <functional>
+#include <numeric>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace LunaFlow {
 static XMMATRIX Convert(const aiMatrix4x4& m) {
@@ -41,7 +45,43 @@ template<class T> static void SortKeys(std::vector<Key<T>>& keys) {
     }
     keys = std::move(unique);
 }
-ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
+// Recognize the complete layout emitted by ExportFbx. Geometry holders
+// should not become editable joints on each subsequent import. Keep any
+// foreign, moved, animated or referenced nodes in the ordinary hierarchy.
+static const aiNode* ExportedSkeleton(const aiScene& scene) {
+    const auto* root = scene.mRootNode;
+    if (!scene.mNumMeshes || root->mNumMeshes || root->mNumChildren != scene.mNumMeshes + 1 ||
+        !root->mTransformation.IsIdentity()) return nullptr;
+    std::unordered_set<std::string> referenced;
+    for (unsigned a = 0; a < scene.mNumAnimations; ++a) {
+        const auto* take = scene.mAnimations[a];
+        for (unsigned c = 0; c < take->mNumChannels; ++c)
+            referenced.insert(take->mChannels[c]->mNodeName.C_Str());
+    }
+    for (unsigned i = 0; i < scene.mNumMeshes; ++i) {
+        const auto* mesh = scene.mMeshes[i];
+        for (unsigned b = 0; b < mesh->mNumBones; ++b)
+            referenced.insert(mesh->mBones[b]->mName.C_Str());
+    }
+    const aiNode* skeleton = nullptr;
+    for (unsigned i = 0; i < root->mNumChildren; ++i) {
+        const auto* node = root->mChildren[i];
+        if (!node->mNumMeshes) {
+            if (skeleton) return nullptr;
+            skeleton = node;
+            continue;
+        }
+        if (node->mNumChildren || node->mNumMeshes != 1 || !node->mTransformation.IsIdentity()) return nullptr;
+        const auto index = node->mMeshes[0];
+        const auto& mesh = *scene.mMeshes[index];
+        const std::string name = node->mName.C_Str();
+        if (!mesh.mNumBones || name != mesh.mName.C_Str() || referenced.count(name) ||
+            name.rfind(FbxDetail::MeshPrefix(index),0) != 0) return nullptr;
+    }
+    return skeleton;
+}
+
+static ModelAsset ReadAsset(const std::filesystem::path& path, float unitsToMeters, bool motionOnly) {
     if (!std::isfinite(unitsToMeters) || unitsToMeters <= 0) throw std::runtime_error("Import unit scale must be positive.");
     Assimp::Importer importer;
     importer.SetPropertyInteger(AI_CONFIG_PP_LBW_MAX_WEIGHTS, 4);
@@ -67,14 +107,31 @@ ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
         | aiProcess_ValidateDataStructure | aiProcess_GlobalScale | aiProcess_PopulateArmatureData);
     if (!scene || !scene->mRootNode) throw std::runtime_error(std::string("Assimp: ") + importer.GetErrorString());
     ModelAsset out; out.source = path;
+    // The FBX reader synthesizes a RootNode above the nodes written to the
+    // file. A take exported from an imported FBX can animate a real node of
+    // that very name. Disambiguate only the container, never sibling bones.
+    std::string extension = path.extension().u8string();
+    std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+    const auto* exported = extension == ".fbx" ? ExportedSkeleton(*scene) : nullptr;
+    const auto* root = exported ? exported : scene->mRootNode;
+    std::string rootName = root->mName.C_Str();
+    if (!exported && extension == ".fbx" && rootName == "RootNode") {
+        for (unsigned i = 0; i < root->mNumChildren; ++i) {
+            if (!root->mChildren[i]->FindNode("RootNode")) continue;
+            rootName = "FBXScene";
+            for (int n = 2; root->FindNode(rootName.c_str()); ++n) rootName = "FBXScene" + std::to_string(n);
+            break;
+        }
+    }
     std::unordered_map<const aiNode*, uint32_t> nodeIds;
     std::unordered_map<std::string, std::vector<uint32_t>> byName;
     std::function<void(const aiNode*, int, const std::string&)> visit;
     visit = [&](const aiNode* n, int parent, const std::string& component) {
         const uint32_t index = static_cast<uint32_t>(out.skeleton.bones.size());
         const std::string full = parent < 0 ? "/" + component : out.skeleton.bones[parent].path + "/" + component;
-        out.skeleton.bones.push_back({n->mName.C_Str(), full, parent, Decompose(Convert(n->mTransformation))});
-        nodeIds[n] = index; byName[n->mName.C_Str()].push_back(index);
+        const std::string nodeName = n == root ? rootName : n->mName.C_Str();
+        out.skeleton.bones.push_back({nodeName, full, parent, Decompose(Convert(n->mTransformation))});
+        nodeIds[n] = index; byName[nodeName].push_back(index);
         std::unordered_map<std::string, unsigned> counts, ordinals;
         for (unsigned i = 0; i < n->mNumChildren; ++i) ++counts[n->mChildren[i]->mName.C_Str()];
         for (unsigned i = 0; i < n->mNumChildren; ++i) {
@@ -83,13 +140,13 @@ ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
             visit(n->mChildren[i], static_cast<int>(index), PathComponent(name) + suffix);
         }
     };
-    visit(scene->mRootNode, -1, PathComponent(scene->mRootNode->mName.C_Str()));
+    visit(root, -1, PathComponent(rootName));
     auto resolve = [&](const std::string& name) {
         auto it = byName.find(name);
         if (it == byName.end() || it->second.size() != 1) throw std::runtime_error("Missing or ambiguous animated bone name: " + name);
         return it->second.front();
     };
-    for (unsigned i = 0; i < scene->mNumMaterials; ++i) {
+    for (unsigned i = 0; !motionOnly && i < scene->mNumMaterials; ++i) {
         const auto* material = scene->mMaterials[i]; Material m;
         aiString name; material->Get(AI_MATKEY_NAME, name); m.name = name.C_Str();
         aiColor4D color;
@@ -132,6 +189,7 @@ ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
             if ((source->mPrimitiveTypes & aiPrimitiveType_TRIANGLE) == 0) continue;
             if (source->mNumBones >= MaxSkinBones) throw std::runtime_error("A mesh exceeds the 255-bone skin limit. Split its skin palette before import.");
             MeshData mesh; mesh.name = source->mName.C_Str();
+            if (exported) mesh.name.erase(0,FbxDetail::MeshPrefix(n->mMeshes[instance]).size());
             mesh.material = source->mMaterialIndex < out.materials.size() ? source->mMaterialIndex : 0;
             mesh.vertices.resize(source->mNumVertices);
             for (unsigned v = 0; v < source->mNumVertices; ++v) {
@@ -160,15 +218,18 @@ ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
             }
             // A mesh node can carry rigid vertices without any skin weights.
             const uint32_t rigidIndex = static_cast<uint32_t>(mesh.skin.size());
-            SkinBinding rigid; rigid.bone = nodeIds.at(n); XMStoreFloat4x4(&rigid.inverseBind, XMMatrixIdentity());
-            mesh.skin.push_back(rigid);
             size_t unweighted = 0;
             for (auto& vertex : mesh.vertices) {
                 float sum = 0; for (float weight : vertex.weights) sum += weight;
                 if (sum <= 1e-8f) { vertex.joints[0] = rigidIndex; vertex.weights[0] = 1; ++unweighted; }
                 else for (auto& weight : vertex.weights) weight /= sum;
             }
-            if (unweighted && source->mNumBones) out.warnings.push_back(std::to_string(unweighted) + " unweighted vertices attached to mesh node: " + mesh.name);
+            if (unweighted) {
+                SkinBinding rigid; rigid.bone = exported ? 0 : nodeIds.at(n);
+                XMStoreFloat4x4(&rigid.inverseBind, XMMatrixIdentity());
+                mesh.skin.push_back(rigid);
+                if (source->mNumBones) out.warnings.push_back(std::to_string(unweighted) + " unweighted vertices attached to mesh node: " + mesh.name);
+            }
             for (unsigned f = 0; f < source->mNumFaces; ++f) {
                 const auto& face = source->mFaces[f]; if (face.mNumIndices != 3) continue;
                 mesh.indices.insert(mesh.indices.end(),face.mIndices,face.mIndices + 3);
@@ -177,8 +238,10 @@ ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
         }
         for (unsigned i = 0; i < n->mNumChildren; ++i) readMeshes(n->mChildren[i]);
     };
-    readMeshes(scene->mRootNode);
-    if (out.meshes.empty()) throw std::runtime_error("No triangle meshes in the model.");
+    if (!motionOnly) {
+        readMeshes(scene->mRootNode);
+        if (out.meshes.empty()) throw std::runtime_error("No triangle meshes in the model.");
+    }
     for (unsigned i = 0; i < scene->mNumAnimations; ++i) {
         const auto* src = scene->mAnimations[i];
         const double ticks = src->mTicksPerSecond > 0 ? src->mTicksPerSecond : 25.0;
@@ -196,13 +259,16 @@ ModelAsset ImportScene(const std::filesystem::path& path, float unitsToMeters) {
             if (!track.rotations.empty()) clip.duration = std::max(clip.duration,track.rotations.back().time);
             clip.tracks.push_back(std::move(track));
         }
-        out.clips.push_back(std::move(clip));
+        if (!motionOnly || !clip.tracks.empty()) out.clips.push_back(std::move(clip));
     }
+    if (motionOnly && out.clips.empty()) throw std::runtime_error("The file contains no animation tracks.");
     if (out.clips.empty()) out.clips.push_back({"bind-pose","Bind pose",2,1,{}});
     out.objects.push_back({"imported-character",path.stem().u8string(),0});return out;
 }
-std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset& model) {
-    if (model.meshes.size() < 2) return {};
+ModelAsset ImportScene(const std::filesystem::path& path, float scale) { return ReadAsset(path,scale,false); }
+ModelAsset ImportMotion(const std::filesystem::path& path, float scale) { return ReadAsset(path,scale,true); }
+std::vector<size_t> ReferenceImagePlanes(const ModelAsset& model, const std::vector<size_t>& meshes) {
+    if (meshes.size() < 2) return {};
     const auto pose = EvaluatePose(model.skeleton, nullptr, 0);
     struct Bounds { XMFLOAT3 lo{FLT_MAX,FLT_MAX,FLT_MAX}, hi{-FLT_MAX,-FLT_MAX,-FLT_MAX}; };
     auto grow = [](Bounds& b, const XMFLOAT3& p) {
@@ -210,8 +276,8 @@ std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset& model) {
         b.hi = {std::max(b.hi.x,p.x),std::max(b.hi.y,p.y),std::max(b.hi.z,p.z)};
     };
     std::vector<Bounds> bounds(model.meshes.size());
-    for (size_t i = 0; i < model.meshes.size(); ++i) {
-        const auto& mesh = model.meshes[i];
+    for (const size_t i : meshes) {
+        const auto& mesh = model.meshes.at(i);
         for (const auto& vertex : mesh.vertices) {
             XMVECTOR position = XMVectorZero(); float sum = 0;
             for (size_t k = 0; k < vertex.weights.size(); ++k) {
@@ -226,12 +292,12 @@ std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset& model) {
         }
     }
     auto axis = [](const XMFLOAT3& v, int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; };
-    std::vector<bool> remove(model.meshes.size(), false);
-    for (size_t i = 0; i < model.meshes.size(); ++i) {
+    std::vector<size_t> guides;
+    for (const size_t i : meshes) {
         const auto& b = bounds[i];
         if (model.meshes[i].vertices.size() > 256 || b.lo.x > b.hi.x) continue;
         Bounds rest;
-        for (size_t j = 0; j < model.meshes.size(); ++j)
+        for (const size_t j : meshes)
             if (j != i && bounds[j].lo.x <= bounds[j].hi.x) { grow(rest, bounds[j].lo); grow(rest, bounds[j].hi); }
         if (rest.lo.x > rest.hi.x) continue;
         // A modeling reference card is a flat vertical sheet that stands fully behind, in front of,
@@ -245,9 +311,19 @@ std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset& model) {
             const bool outside = plane > axis(rest.hi,thin) + tolerance || plane < axis(rest.lo,thin) - tolerance;
             const bool covers = axis(b.lo,a) <= axis(rest.lo,a) + tolerance && axis(b.hi,a) >= axis(rest.hi,a) - tolerance
                 && b.lo.y <= rest.lo.y + tolerance && b.hi.y >= rest.hi.y - tolerance;
-            if (outside && covers) { remove[i] = true; break; }
+            if (outside && covers) { guides.push_back(i); break; }
         }
     }
+    if (guides.size() == meshes.size()) return {};
+    return guides;
+}
+std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset& model) {
+    std::vector<size_t> indices(model.meshes.size());
+    std::iota(indices.begin(), indices.end(), size_t{0});
+    const auto guides = ReferenceImagePlanes(model, indices);
+    if (guides.empty()) return {};
+    std::vector<bool> remove(model.meshes.size(), false);
+    for (size_t i : guides) remove[i] = true;
     std::vector<std::string> removed; std::vector<MeshData> kept;
     for (size_t i = 0; i < model.meshes.size(); ++i)
         if (remove[i]) removed.push_back(model.meshes[i].name); else kept.push_back(std::move(model.meshes[i]));

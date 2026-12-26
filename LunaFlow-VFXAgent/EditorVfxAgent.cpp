@@ -40,7 +40,7 @@ void EditorApp::VfxAgentChat(float height){
     // One assistant for every VFX request: Copilot plans and refines, Local builds particles offline from keywords.
     if(vfxMode_<0){vfxAgentReady_=VfxAgentAvailable();vfxSignInFree_=VfxAgentSignInFree();vfxMode_=vfxAgentReady_?0:1;}
     const bool copilotMode=vfxMode_==0;
-    ImGui::BeginChild("vfx-agent",{0,height},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::BeginChild("vfx-agent",{0,height},ImGuiChildFlags_AlwaysUseWindowPadding,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
     const ImGuiStyle& style=ImGui::GetStyle();
     const ImVec4 frameBg=style.Colors[ImGuiCol_FrameBg],hovered=style.Colors[ImGuiCol_ButtonHovered],muted=style.Colors[ImGuiCol_TextDisabled];
     const ImVec2 framePadding=style.FramePadding,itemSpacing=style.ItemSpacing;
@@ -56,8 +56,8 @@ void EditorApp::VfxAgentChat(float height){
     for(int i=0;i<2;++i){
         if(i)ImGui::SameLine(0,0);
         const bool active=vfxMode_==i;
-        ImGui::PushStyleColor(ImGuiCol_Button,active?ImVec4{.39f,.29f,.62f,1}:frameBg);
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,active?ImVec4{.45f,.34f,.70f,1}:hovered);
+        ImGui::PushStyleColor(ImGuiCol_Button,active?ImVec4{.155f,.284f,.272f,1}:frameBg);
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered,active?ImVec4{.20f,.365f,.34f,1}:hovered);
         ImGui::PushStyleColor(ImGuiCol_Text,active?ImVec4{1,1,1,1}:muted);
         if(ImGui::Button(modes[i])){vfxMode_=i;if(i==0){vfxAgentReady_=VfxAgentAvailable();vfxSignInFree_=VfxAgentSignInFree();}}
         ImGui::PopStyleColor(3);
@@ -69,7 +69,7 @@ void EditorApp::VfxAgentChat(float height){
     }
     ImGui::PopStyleVar();
     ImGui::SameLine(0,inner);
-    if(ImGui::ArrowButton("##hide-vfx-assistant",ImGuiDir_Down))showChat_=false;
+    if(ImGui::ArrowButton("##hide-vfx-assistant",ImGuiDir_Down))ChatVisible()=false;
     Tip(T("VFX AI 숨기기 · 아래 버튼이나 보기 메뉴에서 다시 엽니다.","Hide VFX AI · reopen it from the button below or the View menu."));
     ImGui::Separator();
     const float remaining=ImGui::GetContentRegionAvail().y;
@@ -77,17 +77,14 @@ void EditorApp::VfxAgentChat(float height){
     const float footer=ImGui::GetFrameHeight()+inputHeight+itemSpacing.y*3+UiScale(5);
     const bool hasEffect=selectedEffect_>=0&&selectedEffect_<static_cast<int>(model_.effects.size());
     const auto& bones=model_.skeleton.bones;
-    const std::string bone=selectedBone_>=0&&selectedBone_<static_cast<int>(bones.size())?bones[static_cast<size_t>(selectedBone_)].name:std::string("-");
+    const std::string bone=selectedBone_>=0&&selectedBone_<static_cast<int>(bones.size())?JointLabel(selectedBone_):std::string("-");
     ImGui::BeginChild("vfx-conversation",{0,std::max(remaining-footer,1.0f)});
     if(copilotMode&&hasEffect)Muted(std::string(T("다듬을 효과: ","Refining: "))+model_.effects[static_cast<size_t>(selectedEffect_)].name);
     else Muted(std::string(T("새 효과 위치: ","New effect on: "))+bone);
     if(vfxAgent_.messages.empty()){
         ImGui::Spacing();
-        ImGui::TextWrapped("%s",copilotMode?T("어떤 효과를 만들까요?","What effect should we make?"):T("설명하면 바로 파티클을 만듭니다.","Describe it and get particles instantly."));
-        Muted(copilotMode?T("말로 설명하면 VFX 에이전트가 만들고, 목록에서 효과를 선택하면 그 효과를 이어서 다듬습니다.",
-                            "Describe an effect and the agent builds it. Select an effect in the list to refine it."):
-                          T("종류(불꽃·연기·마법·눈·비·폭발)와 색, 초당 개수, 수명을 적어 보세요. 인터넷 연결이 필요 없습니다.",
-                            "Mention a kind (fire, smoke, magic, snow, rain, explosion), a color, rate and lifetime. Works offline."));
+        Muted(copilotMode?T("목록에서 효과를 선택하면 이어서 수정할 수 있습니다.","Select an effect in the list to refine it."):
+                         T("효과 종류와 색, 초당 개수, 수명을 입력하세요.","Enter a type, color, particles per second and lifetime."));
         if(copilotMode&&!vfxAgentReady_){
             ImGui::PushStyleColor(ImGuiCol_Text,ImVec4{1,.75f,.35f,1});
             ImGui::TextWrapped("%s",T("Copilot VFX 에이전트가 아직 설정되지 않았습니다. LunaFlow-VFXAgent\\SETUP.ko.md를 따라 연결하거나 로컬 모드를 쓰세요.",

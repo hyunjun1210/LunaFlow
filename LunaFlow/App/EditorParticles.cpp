@@ -30,7 +30,7 @@ const char* EditorApp::EffectTypeLabel(EffectType type) const {
 void EditorApp::AddParticlePreset() {
     auto effect=MakeParticleEffect(static_cast<ParticlePreset>(particlePreset_),static_cast<uint32_t>(selectedBone_),Clip().id,PlaybackDuration(Clip()));
     RememberEffectEdit();model_.effects.push_back(std::move(effect));selectedEffect_=static_cast<int>(model_.effects.size()-1);
-    dirty_=true;SelectWorkspace(2);SetTime(0);playing_=true;error_=false;
+    dirty_=true;SelectTarget(Target::Effect);SetTime(0);playing_=true;error_=false;
     status_=T("파티클을 추가했습니다. 오른쪽 속성에서 모듈을 편집하세요.","Particle system added. Edit its modules in the inspector.");
 }
 void EditorApp::GenerateVfx(const std::string& prompt) {
@@ -40,7 +40,7 @@ void EditorApp::GenerateVfx(const std::string& prompt) {
     Try([&]{
         auto effect=GenerateParticleEffect(prompt,static_cast<uint32_t>(selectedBone_),Clip().id,PlaybackDuration(Clip()));
         name=effect.name;RememberEffectEdit();model_.effects.push_back(std::move(effect));selectedEffect_=static_cast<int>(model_.effects.size()-1);
-        dirty_=true;SelectWorkspace(2);SetTime(0);playing_=true;
+        dirty_=true;SelectTarget(Target::Effect);SetTime(0);playing_=true;
         status_=T("프롬프트로 파티클을 생성했습니다 (로컬 생성).","Particle system generated from prompt (local rules).");
     });
     if(error_)vfxAgent_.messages.push_back({false,T("이 설명으로는 효과를 만들 수 없었습니다. 효과 종류(불꽃·연기·마법·눈·비·폭발·파티클)를 넣어 다시 적어 주세요.\n예: 파란 마법 파티클, 초당 80개, 수명 1.5초",
@@ -149,9 +149,9 @@ void EditorApp::EffectLibrary() {
         Tip(tile.tip);
     }
     ImGui::PopStyleVar(3);
-    const char* target=selectedBone_>=0&&selectedBone_<static_cast<int>(bones.size())?bones[static_cast<size_t>(selectedBone_)].name.c_str():"-";
+    const char* target=selectedBone_>=0&&selectedBone_<static_cast<int>(bones.size())?JointLabel(selectedBone_):"-";
     ImGui::PushTextWrapPos(0);ImGui::TextDisabled(T("부착 위치: %s","Attaches to: %s"),target);ImGui::PopTextWrapPos();
-    Tip(T("새 효과는 선택한 뼈에 붙습니다. 계층 탭이나 뷰포트에서 뼈를 먼저 선택하세요.","New effects attach to the selected joint. Pick a joint in the Tree tab or viewport first."));
+    Tip(T("장면 목록이나 뷰포트에서 관절을 선택하고 효과를 추가하세요.","Pick a joint in the scene tree or viewport before adding an effect."));
     ImGui::PopFont();
     vfxGalleryHeight_=ImGui::GetCursorPosY()-galleryStart;
 }

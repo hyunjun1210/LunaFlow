@@ -1,7 +1,13 @@
 #pragma once
 #include "Core/Scene.h"
+#include <string_view>
 
 namespace LunaFlow {
+// Shared by retargeting, the rig checks and the editor. Original node names
+// and paths are left intact for export and for exact track matching.
+std::string HumanoidName(std::string_view node);
+std::string HumanoidName(const SkeletonData&,size_t bone);
+XMVECTOR ShortestArcRotation(FXMVECTOR from,FXMVECTOR to);
 struct ProportionSettings {
     int fps=30;
     bool handIK=true,footIK=true,balance=true;

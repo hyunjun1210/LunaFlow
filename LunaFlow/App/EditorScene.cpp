@@ -1,4 +1,5 @@
 #include "App/EditorApp.h"
+#include "App/UiKit.h"
 #include "imgui.h"
 #include "App/ContinuousInput.h"
 #include <algorithm>
@@ -33,22 +34,23 @@ void EditorApp::ExportUnity() {Try([&]{
     ExportUnityPackage(path,model_,settings_.bakeFps,std::filesystem::path(executable).parent_path()/L"Unity",Clip().id);
     status_=T("Unity 패키지를 내보냈습니다. 폴더를 Assets/LunaFlow로 가져오세요.","Unity package exported. Import the folder into Assets/LunaFlow.");
 });}
-void EditorApp::ImportObject() {Try([&]{
-    auto path=Dialog(false,L"3D object (*.fbx;*.gltf;*.glb;*.obj)\0*.fbx;*.gltf;*.glb;*.obj\0\0",L"fbx");if(path.empty())return;
+void EditorApp::ImportObject(std::filesystem::path path) {Try([&]{
+    if(path.empty())path=Dialog(false,L"3D object (*.fbx;*.gltf;*.glb;*.obj)\0*.fbx;*.gltf;*.glb;*.obj\0\0",L"fbx");if(path.empty())return;
     const auto imported=ImportScene(path,unitsToMeters_);ModelAsset next=model_;const auto id=AppendModel(next,imported,path.stem().u8string());
-    renderer_.SetModel(next);model_=std::move(next);for(const auto& o:model_.objects)if(o.id==id)selectedBone_=static_cast<int>(o.root);
-    attachmentTarget_=0;for(size_t i=0;i<model_.skeleton.bones.size();++i)if(model_.skeleton.bones[i].name.find("RightHand")!=std::string::npos){attachmentTarget_=static_cast<int>(i);break;}
-    selectedEffect_=-1;SelectWorkspace(0);revealSelected_=true;playing_=false;dirty_=true;editBone_=-1;pose_=EvaluatePose(model_.skeleton,&Clip(),time_);FrameAll();
+    CommitScene(std::move(next));for(const auto& o:model_.objects)if(o.id==id)selectedBone_=static_cast<int>(o.root);
+    attachmentTarget_=0;for(size_t i=0;i<model_.skeleton.bones.size();++i)if(HumanoidName(model_.skeleton,i)=="righthand"){attachmentTarget_=static_cast<int>(i);break;}
+    selectedEffect_=-1;SelectTarget(Target::Object);revealSelected_=true;playing_=false;dirty_=true;editBone_=-1;pose_=EvaluatePose(model_.skeleton,&Clip(),time_);FrameAll();
     status_=T("장면에 모델을 추가했습니다. 속성에서 뼈에 부착할 수 있습니다.","Model added to the scene. Attach it to a joint from the inspector.");
 });}
 void EditorApp::AddSceneEffect(EffectType type) {
     RememberEffectEdit();
     AddEffect(model_,type,static_cast<uint32_t>(selectedBone_),Clip().id,PlaybackDuration(Clip()));selectedEffect_=static_cast<int>(model_.effects.size()-1);dirty_=true;
-    SelectWorkspace(2);
+    SelectTarget(Target::Effect);
     status_=T("효과를 추가했습니다. 속성에서 부착 위치와 재생 구간을 조절하세요.","Effect added. Adjust its attachment and timing in the inspector.");
 }
 void EditorApp::SelectEffect(int index) {
     if(index<0||index>=static_cast<int>(model_.effects.size())){selectedEffect_=-1;return;}
+    if(target_!=Target::Effect){target_=Target::Effect;options_.weights=false;tool_=Tool::Move;}
     selectedEffect_=index;const auto& effect=model_.effects[index];selectedBone_=static_cast<int>(effect.bone);
     revealSelected_=true;selectedKeyTime_=-1;editBone_=-1;showInspector_=true;
     for(size_t i=0;i<model_.clips.size();++i)if(model_.clips[i].id==effect.clipId&&selectedClip_!=static_cast<int>(i)){
@@ -56,10 +58,11 @@ void EditorApp::SelectEffect(int index) {
     }
 }
 void EditorApp::EffectInspector() {
-    ImGui::SeparatorText(T("효과 속성","EFFECT INSPECTOR"));
+    UI::Heading(T("효과 속성","Effect properties"));
     if(selectedEffect_<0||selectedEffect_>=static_cast<int>(model_.effects.size())){
         ImGui::PushStyleColor(ImGuiCol_Text,ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-        ImGui::TextWrapped("%s",T("효과 탭에서 효과를 선택하거나 프리셋을 눌러 새로 만드세요.","Select an effect in the Effects tab, or click a preset to create one."));
+        ImGui::TextWrapped(T("왼쪽에서 프리셋을 누르면 %s에 붙습니다. 기존 효과를 바꾸려면 목록에서 선택하세요.",
+                             "Choose a preset on the left to attach it to %s, or select an existing effect to edit it."),JointLabel(selectedBone_));
         ImGui::PopStyleColor();return;
     }
     auto& effect=model_.effects[static_cast<size_t>(selectedEffect_)];
@@ -67,7 +70,7 @@ void EditorApp::EffectInspector() {
     bool changed=false;
     const auto& style=ImGui::GetStyle();
     const auto& bones=model_.skeleton.bones;
-    const char* boneName=effect.bone<bones.size()?bones[effect.bone].name.c_str():"-";
+    const char* boneName=effect.bone<bones.size()?JointLabel(static_cast<int>(effect.bone)):"-";
     // Header: enable toggle + name like Unity's object header, then type, attachment and preview controls.
     changed|=ImGui::Checkbox("##fx-enabled",&effect.enabled);
     InspectorTip(T("효과 켜기/끄기","Enable or disable the effect"));
@@ -115,24 +118,15 @@ void EditorApp::EffectInspector() {
     };
     section(T("부착 · 재생 구간##attach","Attachment & timing##attach"),true,[&]{
         row(T("부착 뼈","Bone"),T("효과가 따라 움직일 뼈","Joint the effect follows"),[&]{
-            if(ImGui::BeginCombo("##fx-bone",boneName,ImGuiComboFlags_HeightLarge)){
-                if(ImGui::IsWindowAppearing()){effectBoneFilter_[0]=0;ImGui::SetKeyboardFocusHere();}
-                ImGui::SetNextItemWidth(-FLT_MIN);ImGui::InputTextWithHint("##bone-filter",T("뼈 이름 검색","Search joints"),effectBoneFilter_,sizeof(effectBoneFilter_));
-                std::string filter=effectBoneFilter_;for(auto& c:filter)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                for(size_t i=0;i<bones.size();++i){
-                    std::string lower=bones[i].name;for(auto& c:lower)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-                    if(!filter.empty()&&lower.find(filter)==std::string::npos)continue;
-                    ImGui::PushID(static_cast<int>(i));
-                    if(ImGui::Selectable(bones[i].name.c_str(),effect.bone==i)){effect.bone=static_cast<uint32_t>(i);changed=true;selectedBone_=static_cast<int>(i);}
-                    if(effect.bone==i&&ImGui::IsWindowAppearing())ImGui::SetScrollHereY();
-                    ImGui::PopID();
-                }
-                ImGui::EndCombo();
+            if(const int i=JointPicker("##fx-bone",static_cast<int>(effect.bone));i>=0&&i!=static_cast<int>(effect.bone)){
+                effect.bone=static_cast<uint32_t>(i);
+                changed=true;selectedBone_=i;revealSelected_=true;
             }
         });
         row(T("위치 (m)","Offset (m)"),T("뼈 기준 위치 오프셋","Position offset from the joint"),[&]{changed|=ContinuousDragFloat3("##fx-offset",&effect.local.translation.x,.01f,0,0,"%.2f");});
         row(T("회전°","Rotation°"),nullptr,[&]{
             auto angles=DegreesFromQuaternion(effect.local.rotation);
+            for(float* axis:{&angles.x,&angles.y,&angles.z})if(std::abs(*axis)<.05f)*axis=0;
             if(ContinuousDragFloat3("##fx-rotation",&angles.x,.5f,0,0,"%.1f")){effect.local.rotation=QuaternionFromDegrees(angles);changed=true;}
         });
         row(T("재생 구간 (초)","Range (s)"),T("효과가 보이는 시간 범위. 두 값을 각각 드래그하세요.","Time range in which the effect is visible. Drag either value."),[&]{

@@ -1,8 +1,10 @@
 #include "App/EditorApp.h"
+#include "Core/LimbIK.h"
 #include "imgui.h"
 #include "App/ContinuousInput.h"
 #include "UiFonts.h"
-#include "App/UiTheme.h"
+#include "App/UiKit.h"
+#include <cctype>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,50 +12,6 @@
 #include <cstring>
 
 namespace LunaFlow {
-struct CompactInspector {
-    CompactInspector(){ImGui::PushFont(UiFonts::regular,14);ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{UiScale(5),UiScale(2)});ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{UiScale(5),UiScale(3)});ImGui::PushStyleVar(ImGuiStyleVar_CellPadding,{UiScale(3),UiScale(1)});}
-    ~CompactInspector(){ImGui::PopStyleVar(3);ImGui::PopFont();}
-};
-enum class TransportIcon {Record,First,Previous,Play,Pause,Next,Last};
-static ImVec2 TransportSize(){const float h=ImGui::GetFrameHeight();return {h*7/6,h};}
-static bool TransportButton(const char* id,TransportIcon icon,const char* tooltip) {
-    const bool clicked=ImGui::Button(id,TransportSize());const auto a=ImGui::GetItemRectMin(),b=ImGui::GetItemRectMax();
-    const float x=(a.x+b.x)*.5f,y=(a.y+b.y)*.5f;auto* draw=ImGui::GetWindowDrawList();
-    const float u=(b.y-a.y)/26;
-    const ImU32 color=icon==TransportIcon::Pause?IM_COL32(140,228,202,255):IM_COL32(219,225,237,255);
-    if(icon==TransportIcon::Record)draw->AddCircleFilled({x,y},5*u,ImGui::GetColorU32(IM_COL32(235,72,80,255)));
-    else if(icon==TransportIcon::Pause){draw->AddRectFilled({x-5*u,y-5*u},{x-u,y+5*u},color,u);draw->AddRectFilled({x+u,y-5*u},{x+5*u,y+5*u},color,u);}
-    else{
-        const bool left=icon==TransportIcon::First||icon==TransportIcon::Previous;
-        const float direction=left?-1.0f:1.0f;
-        draw->AddTriangleFilled({x-direction*3*u,y-5*u},{x-direction*3*u,y+5*u},{x+direction*4*u,y},color);
-        if(icon==TransportIcon::First)draw->AddRectFilled({x-7*u,y-5*u},{x-5*u,y+5*u},color);
-        if(icon==TransportIcon::Previous)draw->AddRectFilled({x+5*u,y-5*u},{x+7*u,y+5*u},color);
-        if(icon==TransportIcon::Next)draw->AddRectFilled({x-7*u,y-5*u},{x-5*u,y+5*u},color);
-        if(icon==TransportIcon::Last)draw->AddRectFilled({x+5*u,y-5*u},{x+7*u,y+5*u},color);
-    }
-    if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",tooltip);return clicked;
-}
-struct TimelineGeometry {
-    float comboWidth=0;
-    int buttonsPerRow=6,rows=2;
-    bool fpsInline=true,extrasInline=true,counterInline=true;
-};
-static TimelineGeometry MeasureTimeline(float width,const char* loopLabel,const char* fpsLabel,int totalFrames) {
-    const auto& s=ImGui::GetStyle();const auto button=TransportSize();
-    TimelineGeometry g;const float fpsWidth=ImGui::CalcTextSize(fpsLabel).x;
-    g.fpsInline=width>=ImGui::GetFrameHeight()*3+s.ItemSpacing.x+fpsWidth;
-    g.comboWidth=g.fpsInline?std::min(UiScale(230),width-s.ItemSpacing.x-fpsWidth):width;
-    g.buttonsPerRow=std::clamp(static_cast<int>((width+s.ItemInnerSpacing.x)/(button.x+s.ItemInnerSpacing.x)),1,6);
-    char counter[64];std::snprintf(counter,sizeof(counter),"%d / %d",totalFrames,totalFrames);
-    const float loopWidth=ImGui::GetFrameHeight()+s.ItemInnerSpacing.x+ImGui::CalcTextSize(loopLabel).x;
-    const float extrasWidth=loopWidth+s.ItemSpacing.x+ImGui::CalcTextSize(counter).x;
-    const float buttonsWidth=6*button.x+5*s.ItemInnerSpacing.x;
-    g.counterInline=extrasWidth<=width;
-    g.extrasInline=g.buttonsPerRow==6&&buttonsWidth+s.ItemSpacing.x+extrasWidth<=width;
-    g.rows=1+(g.fpsInline?0:1)+(6+g.buttonsPerRow-1)/g.buttonsPerRow+(g.extrasInline?0:1)+(g.counterInline?0:1);
-    return g;
-}
 // Manual layout so X/Y/Z always get equal widths; a stretch table derived its weights from the first frame's content and collapsed X.
 static bool VectorRow(const char* label,const char* id,XMFLOAT3& value,float step,const char* format,bool positive=false) {
     bool changed=false;ImGui::PushID(id);
@@ -76,147 +34,410 @@ static bool VectorRow(const char* label,const char* id,XMFLOAT3& value,float ste
     }
     ImGui::PopID();return changed;
 }
+static std::string SearchText(std::string_view input){
+    std::string key;
+    for(unsigned char c:input)if(c!=' '&&c!='_'&&c!='-'&&c!='.')key+=static_cast<char>(std::tolower(c));
+    return key;
+}
+// Keep visible labels within the current tree column. CalcTextSizeA leaves
+// the remainder on a UTF-8 boundary. Tooltips still show the original path.
+static std::string TreeLabel(const char* label,float width){
+    if(ImGui::CalcTextSize(label).x<=width)return label;
+    std::string value(label);
+    if(value.rfind("Right",0)==0)value.replace(0,5,"R ");
+    else if(value.rfind("Left",0)==0)value.replace(0,4,"L ");
+    const float dots=ImGui::CalcTextSize("...").x;
+    if(ImGui::CalcTextSize(value.c_str()).x<=width)return value;
+    if(width<=dots)return {};
+    const char* end=nullptr;
+    ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(),width-dots,0,value.c_str(),nullptr,&end);
+    value.resize(static_cast<size_t>(end-value.c_str()));
+    return value+"...";
+}
+
+bool EditorApp::MatchesJoint(int bone,const std::string& query) const {
+    const auto& item=model_.skeleton.bones[bone];
+    return query.empty()||SearchText(item.name).find(query)!=std::string::npos||
+        SearchText(JointLabel(bone)).find(query)!=std::string::npos||
+        HumanoidName(model_.skeleton,bone).find(query)!=std::string::npos;
+}
+
+int EditorApp::JointPicker(const char* id,int current,int excludeObject){
+    using namespace UI;
+    const auto& bones=model_.skeleton.bones;
+    const auto root=excludeObject>=0?static_cast<int>(model_.objects.at(excludeObject).root):-1;
+    const auto allowed=[&](int index){
+        if(root>=0)for(int i=index;i>=0;i=bones[i].parent)if(i==root)return false;
+        return true;
+    };
+    const char* label=allowed(current)?JointLabel(current):T("관절 선택","Select joint");
+    ImGui::SetNextWindowSizeConstraints({UiScale(238),0},{FLT_MAX,UiScale(362)});
+    int picked=-1;
+    if(ImGui::BeginCombo(id,label,ImGuiComboFlags_HeightLarge)){
+        const bool opening=ImGui::IsWindowAppearing();
+        if(opening){pickerFilter_[0]=0;pickerMatch_=0;ImGui::SetKeyboardFocusHere();}
+        ImGui::SetNextItemWidth(-1);
+        const bool submit=ImGui::InputTextWithHint("##filter",T("관절 이름 검색","Search joints"),pickerFilter_,sizeof(pickerFilter_),
+            ImGuiInputTextFlags_EscapeClearsAll|ImGuiInputTextFlags_EnterReturnsTrue);
+        const bool typed=ImGui::IsItemEdited()&&!submit;
+        const int step=ImGui::IsItemActive()?ImGui::IsKeyPressed(ImGuiKey_DownArrow)-ImGui::IsKeyPressed(ImGuiKey_UpArrow):0;
+        const auto query=SearchText(pickerFilter_);
+        std::vector<int> matches;
+        for(int i=0;i<static_cast<int>(bones.size());++i)if(allowed(i)&&MatchesJoint(i,query)){
+            if(opening&&i==current)pickerMatch_=static_cast<int>(matches.size());
+            matches.push_back(i);
+        }
+        const int count=static_cast<int>(matches.size());
+        if(typed)pickerMatch_=0;
+        if(count>0)pickerMatch_=(std::clamp(pickerMatch_,0,count-1)+count+step)%count;
+        const float rowHeight=ImGui::GetFrameHeight();
+        ImGui::BeginChild("##results",{0,std::clamp(count,1,10)*(rowHeight+ImGui::GetStyle().ItemSpacing.y)});
+        if(!count)Caption(T("검색 결과 없음","No results"));
+        for(int row=0;row<count;++row){
+            const auto index=matches[row];
+            ImGui::PushID(index);
+            const bool active=row==pickerMatch_;
+            const auto text=TreeLabel(JointLabel(index),ImGui::GetContentRegionAvail().x);
+            if(ImGui::Selectable(text.c_str(),active,0,{0,rowHeight})||(active&&submit))picked=index;
+            if(active&&(opening||typed||step))ImGui::SetScrollHereY(.5f);
+            Tip(bones[index].path.c_str());
+            ImGui::PopID();
+        }
+        ImGui::EndChild();
+        if(picked>=0)ImGui::CloseCurrentPopup();
+        ImGui::EndCombo();
+    }
+    return picked;
+}
+
+void EditorApp::SceneTree() {
+    using namespace UI;
+    const float h=ImGui::GetFrameHeight(),gap=ImGui::GetStyle().ItemSpacing.x;
+    const float input=ImGui::GetContentRegionAvail().x-h-gap;
+    ImGui::SetNextItemWidth(std::max(1.f,input));
+    if(focusSceneSearch_){ImGui::SetKeyboardFocusHere();focusSceneSearch_=false;}
+    const bool submit=ImGui::InputTextWithHint("##joint-filter",T("장면에서 찾기","Search scene"),boneFilter_,sizeof(boneFilter_),
+        ImGuiInputTextFlags_EscapeClearsAll|ImGuiInputTextFlags_EnterReturnsTrue|ImGuiInputTextFlags_AutoSelectAll);
+    const bool searching=ImGui::IsItemActive();
+    const bool typed=ImGui::IsItemEdited()&&!submit;
+    if(typed)sceneMatch_=0;
+    Tip(T("장면 검색  Ctrl+F\n관절 이름으로 찾아 ↑ ↓로 이동하고 Enter로 선택합니다.",
+          "Search scene  Ctrl+F\nUse Up / Down to browse and Enter to select a joint."));
+    ImGui::SameLine();
+    if(*boneFilter_){
+        if(IconButton("##clear-filter",Icon::Close,T("검색 지우기","Clear search")))boneFilter_[0]=0;
+    }else{
+        ImGui::BeginDisabled(Checking());
+        if(IconButton("##add-to-scene",Icon::Add,T("오브젝트 또는 효과 추가","Add object or effect")))ImGui::OpenPopup("scene-add");
+        if(ImGui::BeginPopup("scene-add")){AddActions();ImGui::EndPopup();}
+        ImGui::EndDisabled();
+    }
+    const bool compact=ImGui::GetContentRegionAvail().x<UiScale(197);
+    if(compact)ImGui::PushFont(UiFonts::regular,14);
+    ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing,UiScale(compact?7.f:12.f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2{UiScale(3),UiScale(3)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2{UiScale(4),UiScale(2)});
+    std::vector<const SceneObject*> objects(model_.skeleton.bones.size());
+    for(const auto& object:model_.objects)if(object.root<objects.size())objects[object.root]=&object;
+    auto label=[&](int index){
+        const auto* object=objects[index];
+        if(!object||object->name.empty())return JointLabel(index);
+        if(object->name=="DefaultCharacter")return T("기본 캐릭터","Default character");
+        return object->name.c_str();
+    };
+    auto choose=[&](int index){
+        SelectNode(index);
+        if(target_==Target::Joint)options_.skeleton=true;
+    };
+    ImGui::BeginChild("nodes",{0,0});
+    std::vector<std::vector<int>> children(model_.skeleton.bones.size());std::vector<int> roots;
+    for(size_t i=0;i<model_.skeleton.bones.size();++i){const int parent=model_.skeleton.bones[i].parent;if(parent<0)roots.push_back(static_cast<int>(i));else children[parent].push_back(static_cast<int>(i));}
+    if(*boneFilter_){
+        const auto query=SearchText(boneFilter_);
+        std::vector<int> matches;
+        for(size_t i=0;i<model_.skeleton.bones.size();++i){
+            const int index=static_cast<int>(i);
+            if(MatchesJoint(index,query)||SearchText(label(index)).find(query)!=std::string::npos)matches.push_back(index);
+        }
+        const int n=static_cast<int>(matches.size());
+        const int step=searching?ImGui::IsKeyPressed(ImGuiKey_DownArrow)-ImGui::IsKeyPressed(ImGuiKey_UpArrow):0;
+        if(n>0)sceneMatch_=(std::clamp(sceneMatch_,0,n-1)+n+step)%n;
+        else Caption(T("검색 결과 없음","No results"));
+        int picked=-1;
+        for(int row=0;row<n;++row){
+            const int i=matches[row];
+            ImGui::PushID(i);
+            const auto shown=TreeLabel(label(i),ImGui::GetContentRegionAvail().x);
+            if(ImGui::Selectable(shown.c_str(),(searching?row==sceneMatch_:i==selectedBone_),0,{0,h})||
+               (submit&&row==sceneMatch_))picked=i;
+            if((typed||step)&&row==sceneMatch_)ImGui::SetScrollHereY(.5f);
+            Tip(model_.skeleton.bones[i].path.c_str());
+            ImGui::PopID();
+        }
+        if(picked>=0){choose(picked);boneFilter_[0]=0;sceneMatch_=0;}
+    }else{
+    std::vector<bool> ancestors(model_.skeleton.bones.size(),false);
+    for(int p=selectedBone_;p>=0;p=model_.skeleton.bones[p].parent)ancestors[p]=true;
+    std::function<void(int,int)> tree=[&](int index,int depth){
+        const auto& bone=model_.skeleton.bones[index];const bool leaf=children[index].empty();
+        ImGuiTreeNodeFlags flags=ImGuiTreeNodeFlags_OpenOnArrow|ImGuiTreeNodeFlags_OpenOnDoubleClick|ImGuiTreeNodeFlags_SpanAvailWidth|ImGuiTreeNodeFlags_FramePadding;
+        if(leaf)flags|=ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_NoTreePushOnOpen;
+        if(index==selectedBone_)flags|=ImGuiTreeNodeFlags_Selected;
+        if(!leaf){if(revealSelected_&&ancestors[index])ImGui::SetNextItemOpen(true);else ImGui::SetNextItemOpen(depth<3,ImGuiCond_Once);}
+        const float space=ImGui::GetContentRegionAvail().x-ImGui::GetTreeNodeToLabelSpacing()-UiScale(2);
+        const auto shown=TreeLabel(label(index),space);
+        const bool open=ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<intptr_t>(index+1)),flags,"%s",shown.c_str());
+        if(ImGui::IsItemClicked()&&!ImGui::IsItemToggledOpen()){choose(index);}
+        if(revealSelected_&&index==selectedBone_){
+            const auto top=ImGui::GetWindowPos().y,bottom=top+ImGui::GetWindowHeight();
+            if(ImGui::GetItemRectMin().y<top||ImGui::GetItemRectMax().y>bottom)ImGui::SetScrollHereY(.5f);
+        }
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",bone.path.c_str());
+        if(open&&!leaf){
+            const bool stopIndent=depth==(compact?5:8);
+            if(stopIndent)ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing,0.f);
+            for(int child:children[index])tree(child,depth+1);
+            if(stopIndent)ImGui::PopStyleVar();
+            ImGui::TreePop();
+        }
+    };
+    for(int root:roots)tree(root,0);revealSelected_=false;
+    }
+    ImGui::EndChild();
+    ImGui::PopStyleVar(3);
+    if(compact)ImGui::PopFont();
+}
+
 void EditorApp::Library() {
-    if(ImGui::Button(T("FBX 가져오기...###ImportFbx","Import FBX...###ImportFbx"),{-1,0}))showFbxImport_=true;
+    using namespace UI;
+    const bool narrow=ImGui::GetContentRegionAvail().x<UiScale(205);
     AutoRigNotice();
-    if(!ImGui::BeginTabBar("library-tabs",ImGuiTabBarFlags_FittingPolicyShrink))return;
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2{UiScale(narrow?6.f:11.f),UiScale(5)});
+    const bool opened=ImGui::BeginTabBar("library-tabs",ImGuiTabBarFlags_FittingPolicyShrink|ImGuiTabBarFlags_DrawSelectedOverline);
+    ImGui::PopStyleVar();
+    if(!opened)return;
     const int requested=selectLibraryTab_?static_cast<int>(libraryTab_):-1;selectLibraryTab_=false;
     auto tab=[&](const char* label,LibraryTab value){
         const auto flags=requested==static_cast<int>(value)?ImGuiTabItemFlags_SetSelected:ImGuiTabItemFlags_None;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,ImVec2{UiScale(narrow?6.f:11.f),UiScale(5)});
         const bool visible=ImGui::BeginTabItem(label,nullptr,flags);
-        if(visible&&(requested<0||requested==static_cast<int>(value)))libraryTab_=value;
+        ImGui::PopStyleVar();
+        if(visible&&(requested<0||requested==static_cast<int>(value))&&libraryTab_!=value){
+            if(value==LibraryTab::Effects)SelectTarget(Target::Effect);
+            else if(value==LibraryTab::Motions&&target_==Target::Effect)SelectTarget(Target::Joint);
+            libraryTab_=value;
+        }
+        if(visible)ImGui::Spacing();
         return visible;
     };
-    if(tab(T("계층###Hierarchy","Tree###Hierarchy"),LibraryTab::Hierarchy)){
-        ImGui::Separator();
-        ImGui::BeginChild("nodes",{0,0});
-        std::vector<std::vector<int>> children(model_.skeleton.bones.size());std::vector<int> roots;
-        for(size_t i=0;i<model_.skeleton.bones.size();++i){const int parent=model_.skeleton.bones[i].parent;if(parent<0)roots.push_back(static_cast<int>(i));else children[parent].push_back(static_cast<int>(i));}
-        std::vector<bool> ancestors(model_.skeleton.bones.size(),false);
-        for(int p=selectedBone_;p>=0;p=model_.skeleton.bones[p].parent)ancestors[p]=true;
-        std::function<void(int,int)> tree=[&](int index,int depth){
-            const auto& bone=model_.skeleton.bones[index];const bool leaf=children[index].empty();
-            ImGuiTreeNodeFlags flags=ImGuiTreeNodeFlags_OpenOnArrow|ImGuiTreeNodeFlags_OpenOnDoubleClick|ImGuiTreeNodeFlags_SpanAvailWidth;
-            if(leaf)flags|=ImGuiTreeNodeFlags_Leaf|ImGuiTreeNodeFlags_NoTreePushOnOpen;
-            if(index==selectedBone_)flags|=ImGuiTreeNodeFlags_Selected;
-            if(!leaf){if(revealSelected_&&ancestors[index])ImGui::SetNextItemOpen(true);else ImGui::SetNextItemOpen(depth<1,ImGuiCond_Once);}
-            const bool open=ImGui::TreeNodeEx(reinterpret_cast<void*>(static_cast<intptr_t>(index+1)),flags,"%s",bone.name.c_str());
-            if(ImGui::IsItemClicked()&&!ImGui::IsItemToggledOpen()){selectedBone_=index;selectedEffect_=-1;selectedKeyTime_=-1;editBone_=-1;options_.skeleton=true;}
-            if(revealSelected_&&index==selectedBone_)ImGui::SetScrollHereY(.5f);
-            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",bone.path.c_str());
-            if(open&&!leaf){for(int child:children[index])tree(child,depth+1);ImGui::TreePop();}
-        };
-        for(int root:roots)tree(root,0);revealSelected_=false;
-        ImGui::EndChild();ImGui::EndTabItem();
-    }
     if(tab(T("동작###Motions","Clips###Motions"),LibraryTab::Motions)){
-        for(size_t i=0;i<model_.clips.size();++i){ImGui::PushID(static_cast<int>(i));
-            if(ImGui::Selectable(ClipLabel(model_.clips[i]),selectedClip_==static_cast<int>(i),0,{0,28})){selectedClip_=static_cast<int>(i);bindPose_=false;SetTime(0);editClip_=-1;nameClip_=-1;loop_=Clip().loop;selectedKeyTime_=-1;}
-            ImGui::TextDisabled("%.2f s",PlaybackDuration(model_.clips[i]));ImGui::PopID();
+        const int object=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
+        char title[80];std::snprintf(title,sizeof(title),T("클립  %zu","Clips  %zu"),model_.clips.size());
+        const auto p=ImGui::GetCursorScreenPos();
+        const float w=ImGui::GetContentRegionAvail().x,h=ImGui::GetFrameHeight();
+        const float actions=4*h+UiScale(6);
+        const float available=w-actions-UiScale(2);
+        if(narrow)std::snprintf(title,sizeof(title),"%d/%zu",selectedClip_+1,model_.clips.size());
+        if(ImGui::CalcTextSize(title).x<=available){
+            DrawLabel(ImGui::GetWindowDrawList(),p,{p.x+available,p.y+h},title,ImGui::GetColorU32(narrow?ImGuiCol_TextDisabled:ImGuiCol_Text),true);
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX()+w-actions);
+        }else ImGui::SetCursorPosX(ImGui::GetCursorPosX()+std::max(0.f,(w-actions)*.5f));
+        ImGui::BeginDisabled(Checking());
+        if(IconButton("##create-clip",Icon::Add,T("새 동작","New motion")))Dispatch("new_clip",{{"name",T("새 동작","New motion")}});
+        ImGui::SameLine(0,UiScale(2));
+        if(IconButton("##edit-clip",Icon::Tuning,T("클립 이름 및 길이","Clip name and length")))ImGui::OpenPopup("clip-settings");
+        ImGui::SameLine(0,UiScale(2));
+        if(IconButton("##copy-clip",Icon::Copy,T("동작 복제  Ctrl+D","Duplicate motion  Ctrl+D")))DuplicateClip();
+        ImGui::SameLine(0,UiScale(2));
+        ImGui::BeginDisabled(model_.clips.size()<2);
+        if(IconButton("##delete-clip",Icon::Trash,T("선택한 동작 삭제","Delete selected motion")))Dispatch("delete_clip");
+        ImGui::EndDisabled();ImGui::EndDisabled();
+        const float rows=std::clamp(std::floor(ImGui::GetContentRegionAvail().y*.35f/(h+UiScale(5))),1.f,6.f);
+        const float listHeight=std::min(rows,static_cast<float>(model_.clips.size()))*(h+UiScale(5))+UiScale(3);
+        ImGui::BeginChild("clip-list",{0,listHeight});
+        for(size_t i=0;i<model_.clips.size();++i){
+            ImGui::PushID(static_cast<int>(i));
+            const auto& clip=model_.clips[i];
+            const bool current=!Checking()&&selectedClip_==static_cast<int>(i);
+            const auto pos=ImGui::GetCursorScreenPos();const float row=ImGui::GetContentRegionAvail().x;
+            if(ImGui::Selectable("##select",current,0,{row,h}))PickClip(static_cast<int>(i));
+            auto* draw=ImGui::GetWindowDrawList();
+            const ImU32 color=ImGui::GetColorU32(current?Mint:Quiet);
+            if(current)draw->AddRectFilled({pos.x,pos.y-UiScale(2)},{pos.x+UiScale(2),pos.y+h+UiScale(2)},color);
+            DrawIcon(draw,Icon::Film,{pos.x+UiScale(15),pos.y+h*.5f},UiScale(16),color);
+            char length[64];std::snprintf(length,sizeof(length),"%.2f s",PlaybackDuration(clip));
+            const float end=pos.x+row-UiScale(5),timeWidth=ImGui::CalcTextSize(length).x;
+            const float start=pos.x+UiScale(30);
+            const bool showLength=end-start-timeWidth>UiScale(83);
+            const float limit=showLength?end-timeWidth-UiScale(5):end;
+            const auto text=TreeLabel(ClipLabel(clip),limit-start-UiScale(3));
+            DrawLabel(draw,{start,pos.y},{limit,pos.y+h},text.c_str(),ImGui::GetColorU32(ImGuiCol_Text),current);
+            if(showLength)DrawLabel(draw,{end-timeWidth,pos.y},{end,pos.y+h},length,color);
+            if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))ImGui::SetTooltip("%s  ·  %s",ClipLabel(clip),length);
+            ImGui::PopID();
         }
-        ImGui::Separator();if(ImGui::Button(T("새 동작","New motion")))Dispatch("new_clip",{{"name",T("새 동작","New motion")}});ImGui::SameLine();
-        if(ImGui::Button(T("복제","Duplicate")))DuplicateClip();
-        ImGui::BeginDisabled(model_.clips.size()<2);if(ImGui::Button(T("선택 동작 삭제","Delete selected motion"),{-1,0}))Dispatch("delete_clip");ImGui::EndDisabled();
-        if(nameClip_!=selectedClip_){strncpy_s(clipName_,Clip().name.c_str(),_TRUNCATE);durationDraft_=PlaybackDuration(Clip());nameClip_=selectedClip_;}
-        ImGui::TextUnformatted(T("이름","Name"));ImGui::SetNextItemWidth(-1);ImGui::InputText("##motion-name",clipName_,sizeof(clipName_));
-        if(ImGui::IsItemDeactivatedAfterEdit())Dispatch("rename_clip",{{"name",clipName_}});
-        ImGui::TextUnformatted(T("길이 (초)","Length (seconds)"));ImGui::SetNextItemWidth(-1);ImGui::InputDouble("##length",&durationDraft_,.1,1,"%.3f");
-        if(ImGui::Button(T("길이 변경 적용","Apply new duration"),{-1,0}))Dispatch("retime_clip",{{"duration",durationDraft_}});
-        ImGui::Spacing();ProportionReportPanel();
+        ImGui::EndChild();
+        RigLibrary(object);
+        ImGui::SetNextWindowSize({UiScale(290),0},ImGuiCond_Appearing);
+        if(ImGui::BeginPopup("clip-settings")){
+        Heading(T("클립 설정","Clip settings"));
+        if(nameClip_!=selectedClip_){
+            strncpy_s(clipName_,ClipLabel(Clip()),_TRUNCATE);
+            durationDraft_=PlaybackDuration(Clip());nameClip_=selectedClip_;
+        }
+        Caption(T("이름","Name"));ImGui::SetNextItemWidth(-1);
+        ImGui::InputText("##motion-name",clipName_,sizeof(clipName_));
+        if(ImGui::IsItemDeactivatedAfterEdit()){
+            Dispatch("rename_clip",{{"name",clipName_}});nameClip_=-1;
+        }
+        Caption(T("길이 (초)","Duration (s)"));
+        ImGui::SetNextItemWidth(std::max(1.f,ImGui::GetContentRegionAvail().x-h-ImGui::GetStyle().ItemSpacing.x));
+        ImGui::InputDouble("##length",&durationDraft_,.1,1,"%.3f");ImGui::SameLine();
+        ImGui::BeginDisabled(std::abs(durationDraft_-PlaybackDuration(Clip()))<1e-6||durationDraft_<=0);
+        if(IconButton("##apply-duration",Icon::Check,T("길이 변경 적용","Apply new duration"),true)){
+            Dispatch("retime_clip",{{"duration",durationDraft_}});nameClip_=-1;
+        }
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+        }
+        ImGui::BeginDisabled(Checking());
+        LineGap();ProportionReportPanel();
+        ImGui::EndDisabled();
         ImGui::EndTabItem();
     }
-    if(tab(T("정보###Asset","Info###Asset"),LibraryTab::Asset)){
-        ImGui::TextWrapped("%s",model_.source.filename().u8string().c_str());size_t triangles=0;for(const auto& m:model_.meshes)triangles+=m.indices.size()/3;
-        ImGui::Text("%zu %s",model_.meshes.size(),T("메시","meshes"));ImGui::Text("%zu %s",triangles,T("삼각형","triangles"));
-        for(const auto& warning:model_.warnings)ImGui::TextWrapped("%s",warning.c_str());for(const auto& warning:renderer_.Warnings())ImGui::TextWrapped("%s",warning.c_str());ImGui::EndTabItem();
+    if(tab(T("효과###Effects","FX###Effects"),LibraryTab::Effects)){
+        ImGui::BeginDisabled(Checking());EffectLibrary();ImGui::EndDisabled();ImGui::EndTabItem();
     }
-    if(tab(T("효과 목록###Effects","Effects###Effects"),LibraryTab::Effects)){
-        EffectLibrary();ImGui::EndTabItem();
+    if(tab(T("정보###Asset","Info###Asset"),LibraryTab::Asset)){
+        Heading(T("모델 정보","Model"));
+        ImGui::TextWrapped("%s",model_.source.filename().u8string().c_str());
+        size_t triangles=0,vertices=0;
+        for(const auto& m:model_.meshes){triangles+=m.indices.size()/3;vertices+=m.vertices.size();}
+        RowTitle(T("메시","Meshes"),std::to_string(model_.meshes.size()).c_str());
+        RowTitle(T("정점","Vertices"),std::to_string(vertices).c_str());
+        RowTitle(T("삼각형","Triangles"),std::to_string(triangles).c_str());
+        RowTitle(T("노드","Nodes"),std::to_string(model_.skeleton.bones.size()).c_str());
+        const int object=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
+        if(HasDefaultRig(model_,object)){
+            LineGap();Heading(T("기본 캐릭터","Default character"));
+            ImGui::TextWrapped("%s",T("이전 버전에서 저장한 스킨을 보정합니다. 뼈와 동작 키는 유지합니다.",
+                                       "Update skin weights in older projects. Joints and keys are preserved."));
+            ImGui::BeginDisabled(Checking()||copilotActive_);
+            if(ImGui::Button(T("스킨 가중치 보정###Refit","Refit skin###Refit"),{-1,0}))RepairCharacterSkin();
+            ImGui::EndDisabled();
+        }
+        if(!model_.warnings.empty()||!renderer_.Warnings().empty()){
+            LineGap();Heading(T("가져오기 기록","Import log"));
+            for(const auto& warning:model_.warnings)ImGui::TextWrapped("%s",warning.c_str());
+            for(const auto& warning:renderer_.Warnings())ImGui::TextWrapped("%s",warning.c_str());
+        }
+        ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
 }
 void EditorApp::Inspector() {
-    CompactInspector compact;
-    if(workspace_==2||selectedEffect_>=0){EffectInspector();return;}
-    ImGui::SeparatorText(T("속성","INSPECTOR"));
-    const auto bone=model_.skeleton.bones.at(selectedBone_);ImGui::TextColored({.72f,.58f,1,1},"%s",bone.name.c_str());
-    if(editBone_!=selectedBone_||editClip_!=selectedClip_||std::abs(editTime_-time_)>1e-8||playing_){edit_=pose_.local.at(selectedBone_);editAngles_=DegreesFromQuaternion(edit_.rotation);editBone_=selectedBone_;editClip_=selectedClip_;editTime_=time_;}
-    if(playing_)ImGui::TextDisabled("%s",T("일시 정지하면 수치를 편집할 수 있습니다.","Pause to edit transform values."));
-    ImGui::BeginDisabled(playing_||bindPose_);
+    using namespace UI;
+    const bool compact=ImGui::GetContentRegionAvail().x<UiScale(294)||ImGui::GetContentRegionAvail().y<UiScale(320);
+    if(target_==Target::Effect||selectedEffect_>=0){
+        ImGui::PushFont(UiFonts::regular,14);
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{UiScale(5),UiScale(2)});
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{UiScale(5),UiScale(3)});
+        EffectInspector();ImGui::PopStyleVar(2);ImGui::PopFont();return;
+    }
+    const auto bone=model_.skeleton.bones.at(selectedBone_);
+    Heading(target_==Target::Object?T("오브젝트","Object"):T("관절 속성","Joint properties"));
+    ImGui::Spacing();
+    ImGui::SetNextItemWidth(-1);
+    if(const int next=JointPicker("##joint",selectedBone_);next>=0)SelectNode(next);
+    Tip(model_.skeleton.bones[selectedBone_].path.c_str());
+    if(settings_.korean&&!compact&&bone.name!=JointLabel(selectedBone_))Caption(bone.name.c_str());
+    ImGui::Spacing();ImGui::Separator();ImGui::Spacing();
+    if(compact)ImGui::PushFont(UiFonts::regular,14);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{UiScale(4),UiScale(compact?3.f:5.f)});
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{UiScale(5),UiScale(compact?4.f:7.f)});
+    if(editBone_!=selectedBone_||editClip_!=selectedClip_||std::abs(editTime_-time_)>1e-8||playing_||Checking()){
+        edit_=pose_.local.at(selectedBone_);editAngles_=DegreesFromQuaternion(edit_.rotation);
+        editBone_=selectedBone_;editClip_=selectedClip_;editTime_=time_;
+    }
+    ImGui::BeginDisabled(playing_||bindPose_||Checking());
     bool changed=VectorRow(T("위치","Pos"),"position",edit_.translation,.005f,"%.3f");
     changed|=VectorRow(T("회전°","Rot°"),"rotation",editAngles_,.5f,"%.1f");
     changed|=VectorRow(T("크기","Scale"),"scale",edit_.scale,.005f,"%.3f",true);
     if(changed){RememberEdit();Try([&]{CommitPose();});}
-    if(ImGui::Button(T("키 기록","Set key"))){RememberEdit();Try([&]{CommitPose();});}ImGui::SameLine();
-    if(ImGui::Button(T("기준 자세","Reset pose"))){RememberEdit();edit_=bone.bindLocal;editAngles_=DegreesFromQuaternion(edit_.rotation);Try([&]{CommitPose();});}
-    ImGui::EndDisabled();ImGui::Separator();
-    if(ImGui::Checkbox(T("기준 자세 보기","Show bind pose"),&bindPose_)){editBone_=-1;pose_=EvaluatePose(model_.skeleton,bindPose_?nullptr:&Clip(),time_);}
+    ImGui::Spacing();
+    const float width=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
+    if(target_==Target::Object){
+        if(IconButton("##animate-object",Icon::Key,T("배치는 유지하고 오브젝트 전체에 동작 키 기록","Animate the whole object from this placement"),
+                      false,T("키 편집","Animate"),width,Button::Surface))SelectTarget(Target::Joint);
+    }else if(IconButton("##record-key",Icon::Key,T("현재 프레임에 키 추가  K","Insert key  K"),false,
+                  compact?T("키 추가","Key"):T("키 추가","Set key"),width,Button::Surface)){
+        RememberEdit();Try([&]{CommitPose();});
+    }
+    ImGui::SameLine();
+    if(IconButton("##reset",Icon::Reset,T("선택한 관절을 기준 자세로 되돌리고 키 기록","Key the selected joint at its bind transform"),
+                  false,T("초기화","Reset"),width,Button::Surface)){
+        RememberEdit();edit_=model_.skeleton.bones.at(selectedBone_).bindLocal;editAngles_=DegreesFromQuaternion(edit_.rotation);
+        Try([&]{CommitPose(false);});
+    }
+    ImGui::EndDisabled();
+    ImGui::PopStyleVar(2);if(compact)ImGui::PopFont();
+    if(!compact)LineGap();else ImGui::Separator();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,{UiScale(3),UiScale(1)});
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize,UiScale(1));
+    ImGui::PushStyleColor(ImGuiCol_Border,ImVec4{.35f,.39f,.41f,1});
+    ImGui::BeginDisabled(Checking());
+    if(ImGui::Checkbox(T("기준 자세 보기","Bind pose"),&bindPose_)){
+        playing_=false;editBone_=-1;pose_=EvaluatePose(model_.skeleton,bindPose_?nullptr:&Clip(),time_);
+    }
+    ImGui::EndDisabled();
+    if(target_==Target::Joint){
+        if(ImGui::GetContentRegionAvail().x>UiScale(202))ImGui::SameLine(0,UiScale(15));
+        ImGui::Checkbox(T("가중치","Weights"),&options_.weights);
+        if(IsLimbTip(model_.skeleton,selectedBone_)){
+            ImGui::BeginDisabled(Checking());
+            if(ImGui::Checkbox(T("손발 이동 시 길이 유지 (IK)","Keep limb length (IK)"),&settings_.limbIK))SavePreferences();
+            Tip(T("이동 도구(W)로 손이나 발을 끌면 팔꿈치나 무릎이 굽혀집니다. 숫자 입력은 로컬 위치를 직접 바꿉니다.",
+                  "Drag a hand or foot with Move (W) to bend the chain. Numeric fields edit the local transform directly."));
+            ImGui::EndDisabled();
+        }
+        if(options_.weights||!compact){
+            const size_t count=renderer_.WeightedVertices(selectedBone_);
+            char summary[32];std::snprintf(summary,sizeof(summary),"%zu",count);
+            RowTitle(T("영향을 받는 정점","Affected vertices"),summary);
+            if(options_.weights){
+                const auto p=ImGui::GetCursorScreenPos();const float w=ImGui::GetContentRegionAvail().x;
+                const ImU32 stops[]={IM_COL32(103,114,126,255),IM_COL32(41,184,201,255),IM_COL32(252,212,77,255),IM_COL32(255,92,51,255)};
+                const float values[]={0,.4f,.735f,1};
+                for(int i=0;i<3;++i)ImGui::GetWindowDrawList()->AddRectFilledMultiColor(
+                    {p.x+w*values[i],p.y},{p.x+w*values[i+1],p.y+UiScale(5)},stops[i],stops[i+1],stops[i+1],stops[i]);
+                ImGui::Dummy({w,UiScale(5)});RowTitle("0%","100%");
+            }
+        }
+    }
+    ImGui::PopStyleColor();ImGui::PopStyleVar(2);
+    ImGui::BeginDisabled(Checking());
     const int objectIndex=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
     if(objectIndex>=0&&model_.objects.size()>1){
-        ImGui::SeparatorText(T("오브젝트 부착","OBJECT ATTACHMENT"));
+        ImGui::SeparatorText(T("오브젝트 부착","Object attachment"));
         attachmentTarget_=std::clamp(attachmentTarget_,0,static_cast<int>(model_.skeleton.bones.size()-1));
-        ImGui::SetNextItemWidth(-1);if(ImGui::BeginCombo("##attach-target",model_.skeleton.bones[attachmentTarget_].name.c_str())){for(size_t i=0;i<model_.skeleton.bones.size();++i)if(ImGui::Selectable(model_.skeleton.bones[i].name.c_str(),attachmentTarget_==static_cast<int>(i)))attachmentTarget_=static_cast<int>(i);ImGui::EndCombo();}
-        auto attach=[&](int parent,bool keep){Try([&]{ModelAsset next=model_;const auto id=model_.objects[objectIndex].id;AttachObject(next,id,parent,&Clip(),time_,keep);renderer_.SetModel(next);model_=std::move(next);for(const auto& o:model_.objects)if(o.id==id)selectedBone_=static_cast<int>(o.root);ClearHistory();editBone_=-1;revealSelected_=true;dirty_=true;pose_=EvaluatePose(model_.skeleton,&Clip(),time_);});};
+        ImGui::SetNextItemWidth(-1);
+        if(const int next=JointPicker("##attach-target",attachmentTarget_,objectIndex);next>=0)attachmentTarget_=next;
+        bool valid=true;
+        for(int i=attachmentTarget_;i>=0;i=model_.skeleton.bones[i].parent)
+            if(i==static_cast<int>(model_.objects[objectIndex].root))valid=false;
+        auto attach=[&](int parent,bool keep){Try([&]{
+            ModelAsset next=model_;
+            const auto id=model_.objects[objectIndex].id;
+            AttachObject(next,id,parent,&Clip(),time_,keep);
+            CommitScene(std::move(next));
+            for(const auto& o:model_.objects)if(o.id==id)selectedBone_=static_cast<int>(o.root);
+            revealSelected_=true;pose_=EvaluatePose(model_.skeleton,&Clip(),time_);
+        });};
+        ImGui::BeginDisabled(!valid);
         if(ImGui::Button(T("선택한 뼈에 부착","Attach to joint"),{-1,0}))attach(attachmentTarget_,false);
+        ImGui::EndDisabled();
         if(ImGui::Button(T("부착 해제 (위치 유지)","Detach (keep world pose)"),{-1,0}))attach(-1,true);
     }
-}
-float EditorApp::TimelineMinimumHeight(float width) const {
-    char fps[64];std::snprintf(fps,sizeof(fps),"%d FPS %s",settings_.timelineFps,T("격자","grid"));
-    const auto g=MeasureTimeline(width,T("반복","Loop"),fps,static_cast<int>(std::ceil(PlaybackDuration(model_.clips[selectedClip_])*settings_.timelineFps)));
-    const int rows=g.rows+(workspace_==1?1:0)+(selectedKeyTime_>=0&&workspace_!=0?1:0);
-    return rows*ImGui::GetFrameHeight()+rows*ImGui::GetStyle().ItemSpacing.y+ImGui::GetFontSize()*2+UiScale(4);
-}
-void EditorApp::Timeline(float height) {
-    ImGui::BeginChild("timeline",{0,height},0,ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
-    ImGui::SetScrollY(0);
-    const auto& style=ImGui::GetStyle();const double duration=PlaybackDuration(Clip());
-    char fps[64];std::snprintf(fps,sizeof(fps),"%d FPS %s",settings_.timelineFps,T("격자","grid"));
-    const auto geometry=MeasureTimeline(ImGui::GetContentRegionAvail().x,T("반복","Loop"),fps,static_cast<int>(std::ceil(duration*settings_.timelineFps)));
-    ImGui::SetNextItemWidth(std::max(geometry.comboWidth,1.0f));
-    if(ImGui::BeginCombo("##clip",ClipLabel(Clip()))){for(size_t i=0;i<model_.clips.size();++i)if(ImGui::Selectable(ClipLabel(model_.clips[i]),i==static_cast<size_t>(selectedClip_))){selectedClip_=static_cast<int>(i);bindPose_=false;loop_=Clip().loop;nameClip_=-1;selectedKeyTime_=-1;SetTime(0);editClip_=-1;}ImGui::EndCombo();}
-    if(geometry.fpsInline)ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextDisabled("%s",fps);
-    auto nextButton=[&](int index){if(index%geometry.buttonsPerRow!=0)ImGui::SameLine(0,style.ItemInnerSpacing.x);};
-    if(TransportButton("##record",TransportIcon::Record,T("웹캠으로 동작 녹화 (모션캡처 열기)","Record motion with a webcam (open motion capture)")))OpenMocap();nextButton(1);
-    if(TransportButton("##first",TransportIcon::First,T("처음으로 (Home)","First frame (Home)")))SetTime(0);nextButton(2);
-    if(TransportButton("##previous",TransportIcon::Previous,T("이전 프레임 (왼쪽 화살표 / ,)","Previous frame (Left arrow / ,)")))StepFrame(-1);nextButton(3);
-    if(TransportButton("##play",playing_?TransportIcon::Pause:TransportIcon::Play,playing_?T("일시 정지 (Space)","Pause (Space)"):T("재생 (Space)","Play (Space)")))playing_=!playing_;nextButton(4);
-    if(TransportButton("##next",TransportIcon::Next,T("다음 프레임 (오른쪽 화살표 / .)","Next frame (Right arrow / .)")))StepFrame(1);nextButton(5);
-    if(TransportButton("##last",TransportIcon::Last,T("끝으로 (End)","Last frame (End)")))SetTime(duration);if(geometry.extrasInline)ImGui::SameLine();
-    bool loop=Clip().loop;if(ImGui::Checkbox(T("반복","Loop"),&loop))Dispatch("set_loop",{{"loop",loop}});
-    if(geometry.counterInline)ImGui::SameLine();ImGui::AlignTextToFramePadding();ImGui::TextColored({.72f,.58f,1,1},"%d / %d",static_cast<int>(std::round(time_*settings_.timelineFps)),static_cast<int>(std::ceil(duration*settings_.timelineFps)));
-    const int footerRows=(workspace_==1?1:0)+(selectedKeyTime_>=0&&workspace_!=0?1:0);
-    const float footer=footerRows*ImGui::GetFrameHeightWithSpacing()+UiScale(2);
-    const ImVec2 p=ImGui::GetCursorScreenPos();const float width=std::max(ImGui::GetContentRegionAvail().x,1.0f),trackHeight=std::max(ImGui::GetContentRegionAvail().y-footer,1.0f);
-    ImGui::InvisibleButton("time-track",{width,trackHeight});
-    if(ImGui::IsItemActive()){const double t=std::clamp(static_cast<double>((ImGui::GetIO().MousePos.x-p.x)/width)*duration,0.0,duration);SetTime(std::min(std::round(t*settings_.timelineFps)/settings_.timelineFps,duration));}
-    if(workspace_!=2&&duration>0&&ImGui::IsItemHovered()&&ImGui::IsMouseClicked(ImGuiMouseButton_Left)){
-        float nearest=UiScale(9);double selected=-1;
-        for(const auto& track:Clip().tracks)if(track.bone==static_cast<uint32_t>(selectedBone_)){
-            auto find=[&](const auto& keys){for(const auto& k:keys){float x=p.x+width*static_cast<float>(k.time/Clip().duration);float distance=std::hypot(x-ImGui::GetIO().MousePos.x,p.y+trackHeight-UiScale(8)-ImGui::GetIO().MousePos.y);if(distance<nearest){nearest=distance;selected=k.time;}}};find(track.positions);find(track.rotations);find(track.scales);
-        }
-        if(selected>=0){selectedKeyTime_=selected;keyTimeDraft_=selected/Clip().speed;SetTime(keyTimeDraft_);if(ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))ImGui::OpenPopup("Keyframe###KeyTime");}
-    }
-    auto* draw=ImGui::GetWindowDrawList();draw->AddRectFilled(p,{p.x+width,p.y+trackHeight},IM_COL32(20,25,36,255),UiScale(3));
-    const int divisions=std::clamp(static_cast<int>(width/UiScale(80)),2,8);
-    for(int i=0;i<=divisions;++i){const float x=p.x+width*i/divisions;draw->AddLine({x,p.y+ImGui::GetFontSize()+UiScale(4)},{x,p.y+trackHeight},IM_COL32(50,56,73,255));char text[24];std::snprintf(text,sizeof(text),"%d",static_cast<int>(std::round(duration*i/divisions*settings_.timelineFps)));draw->AddText({std::min(x+UiScale(3),p.x+width-ImGui::CalcTextSize(text).x-UiScale(2)),p.y+UiScale(2)},IM_COL32(126,139,162,255),text);}
-    if(duration>0)for(const auto& track:Clip().tracks)if(track.bone==static_cast<uint32_t>(selectedBone_)){
-        auto diamonds=[&](const auto& keys){for(const auto& key:keys){
-            const bool selected=selectedKeyTime_>=0&&std::abs(key.time-selectedKeyTime_)<1e-6;
-            const float x=p.x+width*static_cast<float>(key.time/Clip().duration),y=p.y+trackHeight-UiScale(8),r=UiScale(selected?6.0f:4.0f);
-            draw->AddQuadFilled({x,y-r},{x+r,y},{x,y+r},{x-r,y},selected?IM_COL32(255,208,124,255):IM_COL32(177,139,235,255));
-        }};
-        diamonds(track.positions);diamonds(track.rotations);diamonds(track.scales);
-    }
-    const float head=p.x+width*static_cast<float>(duration>0?time_/duration:0);draw->AddLine({head,p.y},{head,p.y+trackHeight},IM_COL32(132,224,198,255),UiScale(2));draw->AddTriangleFilled({head-UiScale(5),p.y},{head+UiScale(5),p.y},{head,p.y+UiScale(7)},IM_COL32(132,224,198,255));
-    if(workspace_==1){float t=static_cast<float>(time_);ImGui::SetNextItemWidth(-1);if(ImGui::SliderFloat("##seconds",&t,0,static_cast<float>(duration),"%.3f s"))SetTime(t);}
-    if(selectedKeyTime_>=0&&workspace_!=0){if(ImGui::SmallButton(T("선택 키 편집...","Edit selected key...")))ImGui::OpenPopup("Keyframe###KeyTime");}
-    if(ImGui::BeginPopupModal(T("키프레임###KeyTime","Keyframe###KeyTime"),nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
-        ImGui::InputDouble(T("시간 (초)","Time (seconds)"),&keyTimeDraft_,1.0/settings_.timelineFps,.1,"%.4f");
-        if(ImGui::Button(T("시간 변경","Move key"))){Dispatch("move_key",{{"bonePath",model_.skeleton.bones[selectedBone_].path},{"from",selectedKeyTime_},{"to",keyTimeDraft_*Clip().speed}});selectedKeyTime_=keyTimeDraft_*Clip().speed;SetTime(keyTimeDraft_);ImGui::CloseCurrentPopup();}
-        ImGui::SameLine();if(ImGui::Button(T("키 삭제","Delete key"))){Dispatch("delete_key",{{"bonePath",model_.skeleton.bones[selectedBone_].path},{"time",selectedKeyTime_}});selectedKeyTime_=-1;ImGui::CloseCurrentPopup();}
-        ImGui::SameLine();if(ImGui::Button(T("닫기","Close")))ImGui::CloseCurrentPopup();ImGui::EndPopup();
-    }
-    ImGui::EndChild();
+    ImGui::EndDisabled();
 }
 }

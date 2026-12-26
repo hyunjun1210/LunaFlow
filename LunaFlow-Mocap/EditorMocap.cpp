@@ -271,7 +271,7 @@ void EditorApp::StartMocap() {
     m.active=true;m.stopping=false;m.show=true;m.cameraReady=false;m.countdownEnd=-1;m.review=-1;m.scrubbing=false;
     m.lastFrame.reset();m.userStopped=false;m.processStatus.clear();m.takes=0;
     playing_=bindPose_=draggingBone_=gizmoWasUsing_=false;
-    SelectWorkspace(1);FrameAll();pose_=m.capture.Preview();
+    SelectTarget(Target::Joint);FrameAll();pose_=m.capture.Preview();
     status_=T("웹캠을 켜는 중... 처음 실행은 최대 1분 걸릴 수 있어요","Starting the webcam... the first launch can take up to a minute");error_=false;
 }
 void EditorApp::StopMocap() {

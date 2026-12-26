@@ -1,4 +1,5 @@
 #include "App/UiTheme.h"
+#include "App/UiKit.h"
 #include "App/UiFonts.h"
 #include "imgui_internal.h"
 #include <windows.h>
@@ -11,16 +12,27 @@ namespace LunaFlow {
 void ConfigureUiTheme(float dpi) {
     auto& s=ImGui::GetStyle();const float mainScale=s.FontScaleMain;
     s=ImGuiStyle{};s.FontScaleMain=mainScale;ImGui::StyleColorsDark();
-    s.WindowRounding=0;s.ChildRounding=4;s.FrameRounding=4;s.GrabRounding=3;
-    s.WindowPadding={12,10};s.ItemSpacing={8,7};s.FramePadding={9,5};s.WindowBorderSize=0;s.FontSizeBase=16;
-    s.Colors[ImGuiCol_WindowBg]={.043f,.051f,.075f,1};s.Colors[ImGuiCol_ChildBg]={.065f,.077f,.106f,1};
-    s.Colors[ImGuiCol_FrameBg]={.10f,.12f,.16f,1};s.Colors[ImGuiCol_FrameBgHovered]={.16f,.18f,.26f,1};
-    s.Colors[ImGuiCol_Button]={.16f,.15f,.27f,1};s.Colors[ImGuiCol_ButtonHovered]={.29f,.23f,.45f,1};s.Colors[ImGuiCol_ButtonActive]={.39f,.29f,.62f,1};
-    s.Colors[ImGuiCol_Header]={.22f,.18f,.35f,1};s.Colors[ImGuiCol_HeaderHovered]={.28f,.23f,.42f,1};s.Colors[ImGuiCol_HeaderActive]={.34f,.27f,.50f,1};
-    s.Colors[ImGuiCol_CheckMark]={.69f,.52f,1,1};s.Colors[ImGuiCol_SliderGrab]={.60f,.44f,.91f,1};
-    s.Colors[ImGuiCol_Text]={.88f,.90f,.95f,1};s.Colors[ImGuiCol_TextDisabled]={.49f,.55f,.66f,1};s.Colors[ImGuiCol_Border]={.16f,.18f,.24f,1};
-    s.Colors[ImGuiCol_Tab]={.11f,.12f,.17f,1};s.Colors[ImGuiCol_TabHovered]={.29f,.23f,.43f,1};s.Colors[ImGuiCol_TabSelected]={.23f,.18f,.34f,1};
-    s.Colors[ImGuiCol_TabSelectedOverline]={.64f,.47f,.87f,1};s.Colors[ImGuiCol_MenuBarBg]={.075f,.083f,.11f,1};
+    s.WindowRounding=0;s.ChildRounding=0;s.FrameRounding=3;s.GrabRounding=2;
+    s.WindowPadding={10,9};s.ItemSpacing={6,6};s.ItemInnerSpacing={4,4};s.CellPadding={3,2};
+    s.FramePadding={8,5};s.WindowBorderSize=0;s.FontSizeBase=16;s.ScrollbarSize=10;
+    s.IndentSpacing=14;s.TabRounding=0;s.TabBarBorderSize=1;s.TabBarOverlineSize=2;s.SeparatorTextBorderSize=1;
+    auto& c=s.Colors;
+    const ImVec4 edge{.209f,.226f,.245f,1},hover{.224f,.253f,.279f,1},active{.182f,.353f,.326f,1};
+    c[ImGuiCol_WindowBg]={.075f,.084f,.096f,1};c[ImGuiCol_ChildBg]=UI::Panel;
+    c[ImGuiCol_PopupBg]={.146f,.16f,.175f,1};c[ImGuiCol_MenuBarBg]={.107f,.117f,.133f,1};
+    c[ImGuiCol_FrameBg]=UI::Field;c[ImGuiCol_FrameBgHovered]={.16f,.202f,.217f,1};c[ImGuiCol_FrameBgActive]=active;
+    c[ImGuiCol_Button]={.183f,.202f,.223f,1};c[ImGuiCol_ButtonHovered]=hover;c[ImGuiCol_ButtonActive]=active;
+    c[ImGuiCol_Header]=UI::Selected;c[ImGuiCol_HeaderHovered]=hover;c[ImGuiCol_HeaderActive]=active;
+    c[ImGuiCol_CheckMark]=UI::Mint;c[ImGuiCol_SliderGrab]={.325f,.61f,.548f,1};c[ImGuiCol_SliderGrabActive]=UI::Mint;
+    c[ImGuiCol_Text]={.903f,.915f,.927f,1};c[ImGuiCol_TextDisabled]=UI::Quiet;
+    c[ImGuiCol_Border]=c[ImGuiCol_Separator]=edge;c[ImGuiCol_TableBorderStrong]=c[ImGuiCol_TableBorderLight]={.065f,.072f,.08f,1};
+    c[ImGuiCol_Tab]=UI::Clear;c[ImGuiCol_TabHovered]=hover;c[ImGuiCol_TabSelected]={.185f,.21f,.223f,1};
+    c[ImGuiCol_TabSelectedOverline]=c[ImGuiCol_NavCursor]=c[ImGuiCol_SeparatorActive]=UI::Mint;
+    c[ImGuiCol_SeparatorHovered]={.33f,.60f,.55f,1};c[ImGuiCol_TextSelectedBg]={.26f,.57f,.55f,.55f};
+    c[ImGuiCol_ScrollbarBg]=UI::Clear;c[ImGuiCol_ScrollbarGrab]={.30f,.33f,.356f,1};
+    c[ImGuiCol_TitleBg]=UI::Panel;c[ImGuiCol_TitleBgActive]=hover;c[ImGuiCol_TableHeaderBg]={.16f,.174f,.19f,1};
+    c[ImGuiCol_ResizeGrip]={.2f,.37f,.35f,.65f};c[ImGuiCol_ResizeGripHovered]=active;c[ImGuiCol_ResizeGripActive]=UI::Mint;
+    c[ImGuiCol_DragDropTarget]=UI::Gold;c[ImGuiCol_ModalWindowDimBg]={.03f,.035f,.04f,.6f};
     s.ScaleAllSizes(dpi);s.FontScaleDpi=dpi;
 }
 float UiScale(float pixels) {const auto& s=ImGui::GetStyle();return pixels*s.FontScaleDpi*s.FontScaleMain;}

@@ -7,57 +7,141 @@
 namespace LunaFlow {
 void EditorApp::AutoRigCharacter(){Try([&]{
     ModelAsset next=model_;
-    const auto report=AutoRig(next);
+    const int object=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
+    AutoRigOptions options;
+    options.separateContacts=!ImGui::GetIO().KeyShift;
+    options.removeCostumeReference=true;
+    const auto report=AutoRig(next,object,options);
     CancelCopilot();
-    UndoState state;state.clip=selectedClip_;state.scene=std::make_shared<ModelAsset>(model_);PushUndo(std::move(state));
     for(const auto& warning:report.warnings)next.warnings.push_back("Auto rig: "+warning);
-    renderer_.SetModel(next);model_=std::move(next);
+    CommitScene(std::move(next));
+    if(report.fittedCostume&&!report.references.empty())renderer_.FitCamera(camera_);
     // Like a fresh import in Unity/Blender: reveal the new skeleton with its root bone selected.
     selectedBone_=report.bones.empty()?0:static_cast<int>(report.bones.front());selectedEffect_=-1;selectedKeyTime_=-1;
-    options_.skeleton=true;revealSelected_=true;libraryTab_=LibraryTab::Hierarchy;selectLibraryTab_=true;
+    SelectTarget(Target::Joint);options_.skeleton=true;revealSelected_=true;
     bindPose_=false;dirty_=true;SetTime(time_);
     char text[256];
     std::snprintf(text,sizeof(text),T("자동 리깅 완료: 뼈 %zu개가 메시 %zu개를 움직입니다. Ctrl+Z로 되돌릴 수 있습니다.","Auto rig complete: %zu bones now drive %zu meshes. Undo with Ctrl+Z."),report.bones.size(),report.meshes);
     status_=text;
+    if(report.separatedContacts){
+        status_+=T(" 손목과 몸통의 작은 접점을 분리했습니다."," Separated small wrist contacts.");
+    }
     if(!report.warnings.empty()){
         std::snprintf(text,sizeof(text),T(" 확인할 점 %zu개는 정보 탭에 있습니다."," See %zu note(s) in the Info tab."),report.warnings.size());
         status_+=text;
     }
 });}
-// Unity-style help box: offers the fix right where the missing skeleton shows (the hierarchy).
+void EditorApp::RepairCharacterSkin(){Try([&]{
+    const int object=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
+    ModelAsset next=model_;
+    if(!RefitDefaultSkin(next,object)){
+        status_=T("이미 보정된 기본 캐릭터입니다.","This character already has the fitted weights.");
+        return;
+    }
+    CancelCopilot();
+    CommitScene(std::move(next));
+    dirty_=true;SetTime(time_);
+    status_=T("스킨 가중치를 보정했습니다. 뼈와 동작 키는 유지됩니다. Ctrl+Z로 취소할 수 있습니다.",
+              "Updated skin weights. Joints and keys are unchanged. Press Ctrl+Z to undo.");
+});}
+
 void EditorApp::AutoRigNotice(){
-    if(!NeedsAutoRig(model_))return;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(.13f,.17f,.27f,1));
-    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,UiScale(6));
+    const int object=ObjectForBone(model_,static_cast<uint32_t>(selectedBone_));
+    if(!NeedsAutoRig(model_,object)){
+        if(!Checking()&&!projectPath_.empty()&&HasStrayCostumeWeights(model_,object)){
+            ImGui::TextWrapped("%s",T("이전 리깅에서 팔과 몸통이 함께 늘어날 수 있습니다.","This older skin may stretch the torso when the arms move."));
+            ImGui::BeginDisabled(copilotActive_);
+            if(ImGui::Button(T("스킨 보정###RepairSkin","Refit skin###RepairSkin"),{-1,0}))RepairCharacterSkin();
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",T("기존 동작과 뼈는 유지합니다. Ctrl+Z로 취소할 수 있습니다.",
+                "Keep the current skeleton and animations. Press Ctrl+Z to undo."));
+            ImGui::EndDisabled();ImGui::Separator();
+        }
+        return;
+    }
+    ImGui::PushStyleColor(ImGuiCol_ChildBg,ImVec4(.125f,.222f,.217f,1));
+    ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding,UiScale(2));
     if(ImGui::BeginChild("auto-rig-notice",{0,0},ImGuiChildFlags_AutoResizeY|ImGuiChildFlags_AlwaysUseWindowPadding)){
-        ImGui::TextWrapped("%s",T("이 캐릭터에는 뼈대가 없어 사람형 동작을 만들 수 없습니다.","This character has no skeleton, so it cannot play humanoid motion."));
+        ImGui::TextWrapped("%s",T("선택한 모델에 뼈대가 없습니다.","No skeleton on this model."));
         if(ImGui::Button(T("자동 리깅###AutoRig","Auto rig###AutoRig"),{-1,0}))AutoRigCharacter();
         if(ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s",T("사람형 뼈대와 스킨 가중치를 자동으로 만듭니다. T 또는 A 자세에서 가장 정확하며 Ctrl+Z로 되돌릴 수 있습니다.","Builds a humanoid skeleton and skin weights. Most accurate for T or A poses; undo with Ctrl+Z."));
+            ImGui::SetTooltip("%s",T("T·A 자세를 권장합니다. Ctrl+Z로 취소할 수 있습니다.\n손목과 몸통의 작은 접점을 분리합니다. Shift+클릭하면 원본 면을 유지합니다.",
+                "Use a T or A pose. Undo with Ctrl+Z.\nTiny wrist contacts are separated. Shift+click to keep all original faces."));
     }
     ImGui::EndChild();
     ImGui::PopStyleVar();ImGui::PopStyleColor();
 }
-void EditorApp::ImportFbxMotion(){Try([&]{
-    auto path=Dialog(false,L"FBX animation (*.fbx)\0*.fbx\0\0",L"fbx");if(path.empty())return;
-    auto imported=std::make_shared<ModelAsset>(ImportScene(path,unitsToMeters_));
-    if(imported->clips.empty()||std::all_of(imported->clips.begin(),imported->clips.end(),[](const auto& clip){return clip.tracks.empty();}))throw std::runtime_error("The FBX contains no animation tracks.");
+void EditorApp::QueueFile(std::filesystem::path path){
+    // Resolve the operation on the next frame. Multiple files are never
+    // silently collapsed into the last one or applied to the wrong scene.
+    if(fileQueued_)queuedFile_.clear();
+    else queuedFile_=std::move(path);
+    fileQueued_=true;
+}
+void EditorApp::ProcessFile(){Try([&]{
+    fileQueued_=false;
+    std::filesystem::path path;
+    path.swap(queuedFile_);
+    if(closeRequested_||pendingSceneChange_||showFbxImport_||showRetarget_||
+       mocap_.active||copilotActive_||draggingBone_||gizmoWasUsing_||
+       ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)){
+        error_=true;status_=T("진행 중인 작업을 마친 후 파일을 놓으세요.","Finish the current operation before dropping a file.");
+        return;
+    }
+    if(review_.active||Checking()){
+        error_=true;status_=T("Esc로 편집으로 돌아온 후 파일을 놓으세요.","Return to Edit with Esc before dropping a file.");
+        return;
+    }
+    const auto ext=path.extension().wstring();
+    const auto is=[&](const wchar_t* suffix){return _wcsicmp(ext.c_str(),suffix)==0;};
+    if(!std::filesystem::is_regular_file(path)||!(is(L".lunaflow")||is(L".fbx")||is(L".gltf")||is(L".glb")||is(L".obj"))){
+        error_=true;status_=T("프로젝트(.lunaflow) 또는 FBX, glTF, GLB, OBJ 파일 하나를 놓으세요.",
+            "Drop one .lunaflow project or an FBX, glTF, GLB or OBJ file.");
+        return;
+    }
+    if(is(L".lunaflow"))OpenProject(std::move(path));
+    else {importPath_=std::move(path);showFbxImport_=true;}
+});}
+void EditorApp::ImportFbxMotion(std::filesystem::path path){Try([&]{
+    if(path.empty())path=Dialog(false,L"3D animation (*.fbx;*.gltf;*.glb)\0*.fbx;*.gltf;*.glb\0\0",L"fbx");
+    if(path.empty())return;
+    auto imported=std::make_shared<ModelAsset>(LunaFlow::ImportMotion(path,unitsToMeters_));
     motionSource_=std::move(imported);sourceMotion_=0;showRetarget_=true;
 });}
 void EditorApp::FbxTools(){
     if(showFbxImport_){ImGui::OpenPopup("FbxImport###FbxImport");showFbxImport_=false;}
     const auto* viewport=ImGui::GetMainViewport();
     ImGui::SetNextWindowSizeConstraints({0,0},{viewport->WorkSize.x*.94f,viewport->WorkSize.y*.94f});
-    if(ImGui::BeginPopupModal(T("FBX 가져오기###FbxImport","Import FBX###FbxImport"),nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+std::min(UiScale(430),viewport->WorkSize.x*.8f));
-        ImGui::TextUnformatted(T("FBX 파일을 어떻게 가져올까요?","How would you like to import the FBX file?"));
-        if(ImGui::Button(T("캐릭터 열기###FbxCharacter","Open character###FbxCharacter"),{-1,0})){ImGui::CloseCurrentPopup();OpenCharacter();}
-        ImGui::TextWrapped("%s",T("새 캐릭터와 포함된 동작을 불러옵니다. 현재 장면의 저장 여부를 확인합니다.","Open a character and its animations, with the usual unsaved-scene check."));
-        if(ImGui::Button(T("현재 장면에 모델 추가###FbxObject","Add model to scene###FbxObject"),{-1,0})){ImGui::CloseCurrentPopup();ImportObject();}
-        ImGui::TextWrapped("%s",T("현재 캐릭터를 유지하고 모델·소품을 추가합니다.","Keep the current character and add another model or prop."));
-        if(ImGui::Button(T("동작만 가져오기 · 체형 보정###FbxMotion","Import animation · adapt proportions###FbxMotion"),{-1,0})){ImGui::CloseCurrentPopup();ImportFbxMotion();}
-        ImGui::TextWrapped("%s",T("FBX의 동작을 선택해 현재 캐릭터의 키와 팔다리 비율에 맞춥니다.","Select an FBX animation and adapt it to the current character's proportions."));
-        if(ImGui::Button(T("취소","Cancel"),{-1,0}))ImGui::CloseCurrentPopup();
+    if(ImGui::BeginPopupModal(T("모델 가져오기###FbxImport","Import model###FbxImport"),nullptr,ImGuiWindowFlags_AlwaysAutoResize)){
+        const float width=std::min(UiScale(400),viewport->WorkSize.x*.8f);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+width);
+        if(importPath_.empty())
+            ImGui::TextWrapped("%s",T("FBX, glTF, GLB, OBJ 파일을 편집 화면에 끌어놓아도 됩니다.",
+                "You can also drop an FBX, glTF, GLB or OBJ file in Edit."));
+        else ImGui::TextWrapped("%s",importPath_.filename().u8string().c_str());
+        const bool obj=_wcsicmp(importPath_.extension().c_str(),L".obj")==0;
+        auto takePath=[&]{
+            ImGui::CloseCurrentPopup();
+            std::filesystem::path path;
+            path.swap(importPath_);
+            return path;
+        };
+        ImGui::Separator();
+        if(ImGui::Button(T("캐릭터 열기###FbxCharacter","Open character###FbxCharacter"),{width,0})){
+            const auto path=takePath();
+            if(path.empty())OpenCharacter();else LoadModel(path);
+        }
+        ImGui::TextWrapped("%s",T("현재 장면을 교체합니다. 변경 사항이 있으면 먼저 저장할 수 있습니다.",
+            "Replace the scene. You can save changes first."));
+        if(ImGui::Button(T("현재 장면에 모델 추가###FbxObject","Add model to scene###FbxObject"),{width,0}))ImportObject(takePath());
+        ImGui::TextWrapped("%s",T("캐릭터를 유지하고 모델이나 소품을 추가합니다.","Keep the character and add a model or prop."));
+        if(!obj){
+            if(ImGui::Button(T("동작만 가져오기 · 체형 보정###FbxMotion","Import animation · adapt proportions###FbxMotion"),{width,0}))
+                ImportFbxMotion(takePath());
+            ImGui::TextWrapped("%s",T("현재 캐릭터의 키와 팔다리 비율에 맞춰 동작을 추가합니다.",
+                "Fit the animation to this character's height and limb lengths."));
+        }
+        ImGui::Separator();
+        if(ImGui::Button(T("취소###FbxCancel","Cancel###FbxCancel"),{width,0})||ImGui::IsKeyPressed(ImGuiKey_Escape,false))takePath();
         ImGui::PopTextWrapPos();ImGui::EndPopup();
     }
     if(showRetarget_){ImGui::OpenPopup("Proportions###Proportions");showRetarget_=false;}
@@ -83,14 +167,14 @@ void EditorApp::FbxTools(){
                     auto result=AdaptMotion(motionSource_->skeleton,motionSource_->clips.at(static_cast<size_t>(sourceMotion_)),model_.skeleton,proportionSettings_);
                     CancelCopilot();UndoState state;state.clip=selectedClip_;state.scene=std::make_shared<ModelAsset>(model_);PushUndo(std::move(state));
                     model_.clips.push_back(std::move(result.clip));proportionReport_=std::move(result.report);hasProportionReport_=true;
-                    selectedClip_=static_cast<int>(model_.clips.size()-1);SelectWorkspace(1);SetTime(0);playing_=true;bindPose_=false;loop_=Clip().loop;dirty_=true;nameClip_=-1;editClip_=-1;
+                    selectedClip_=static_cast<int>(model_.clips.size()-1);SelectTarget(Target::Joint);SetTime(0);playing_=true;bindPose_=false;loop_=Clip().loop;dirty_=true;nameClip_=-1;editClip_=-1;
                     proportionReportClipId_=Clip().id;proportionReportRevision_=Clip().revision;
                     status_=T("체형을 보정한 동작을 추가했습니다. 동작 목록 아래에서 검사 결과를 확인하세요.","Adapted motion added. Review the report below the motions list.");motionSource_.reset();ImGui::CloseCurrentPopup();
                 });
             }
             if(error_)ImGui::TextWrapped("%s",status_.c_str());
         }
-        if(ImGui::Button(T("닫기","Close"),{-1,0})){motionSource_.reset();ImGui::CloseCurrentPopup();}
+        if(ImGui::Button(T("닫기","Close"),{-1,0})||ImGui::IsKeyPressed(ImGuiKey_Escape,false)){motionSource_.reset();ImGui::CloseCurrentPopup();}
         ImGui::PopTextWrapPos();ImGui::EndPopup();
     }
 }

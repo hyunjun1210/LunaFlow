@@ -22,6 +22,16 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LP
 static LRESULT WINAPI WindowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd,msg,w,l)) return true;
     switch (msg) {
+    case WM_DROPFILES: {
+        const auto drop=reinterpret_cast<HDROP>(w);
+        wchar_t file[32768]{};
+        if(DragQueryFileW(drop,0xffffffff,nullptr,0)==1&&DragQueryFileW(drop,0,nullptr,0)<std::size(file))
+            DragQueryFileW(drop,0,file,static_cast<UINT>(std::size(file)));
+        DragFinish(drop);
+        // No I/O or popups from the native window procedure.
+        if(activeEditor)activeEditor->QueueFile(file);
+        return 0;
+    }
     case WM_CAPTURECHANGED:
         if(reinterpret_cast<HWND>(l)!=hwnd&&ImGui::GetCurrentContext()){
             auto& input=ImGui::GetIO();for(int button=0;button<5;++button)input.AddMouseButtonEvent(button,false);
@@ -79,8 +89,14 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
         LunaFlow::EditorApp app(window,device.Get(),context.Get(),shaders);
         activeEditor=&app;
         int argc=0; LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
-        for (int i=1;i<argc;++i) if (std::wstring(argv[i])==L"--model" && i+1<argc) app.LoadModel(argv[++i]);
+        for (int i=1;i<argc;++i) {
+            const std::wstring arg(argv[i]);
+            if(arg==L"--model"&&i+1<argc)app.LoadModel(argv[++i]);
+            else if(arg==L"--project"&&i+1<argc)app.QueueFile(argv[++i]);
+            else if(argc==2&&!arg.empty()&&arg.front()!=L'-')app.QueueFile(arg);
+        }
         if (argv) LocalFree(argv);
+        DragAcceptFiles(window,TRUE);
         ShowWindow(window,show); UpdateWindow(window);
         bool quit=false,occluded=false;
         while (!quit) {

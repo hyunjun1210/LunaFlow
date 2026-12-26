@@ -1,4 +1,7 @@
 #include "Core/AutoRig.h"
+#include "Core/RigFit.h"
+#include "Core/HumanoidMap.h"
+#include "Core/MotionRetarget.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -8,12 +11,14 @@
 #include <cstddef>
 #include <exception>
 #include <mutex>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
 
 namespace LunaFlow {
+using namespace RigFit;
 namespace {
 constexpr uint32_t Unreached = 0xFFFFFFFFu;
 constexpr uint32_t Ring = 511;   // Bucket ring; larger than the costliest step (17 * 30).
@@ -21,14 +26,6 @@ constexpr float Sigma = 10.0f;   // Weight falloff, in geodesic units (10 per ce
 constexpr uint32_t Cutoff = 120; // exp(-12): beyond this a bone's weight is negligible.
 constexpr int Pad = 2;
 
-enum Joint {
-    JHips, JSpine, JChest, JNeck, JHead, JHeadTop,
-    JLeftShoulder, JLeftUpperArm, JLeftForeArm, JLeftHand, JLeftHandEnd,
-    JRightShoulder, JRightUpperArm, JRightForeArm, JRightHand, JRightHandEnd,
-    JLeftUpperLeg, JLeftLowerLeg, JLeftFoot, JLeftToes, JLeftToesEnd,
-    JRightUpperLeg, JRightLowerLeg, JRightFoot, JRightToes, JRightToesEnd,
-    JointCount
-};
 struct JointInfo { const char* name; int parent; bool weighted; };
 constexpr JointInfo Joints[JointCount] = {
     {"Hips", -1, true}, {"Spine", JHips, true}, {"Chest", JSpine, true}, {"Neck", JChest, true},
@@ -65,16 +62,6 @@ template<class T> T Median(std::vector<T> values) {
     const auto middle = values.begin() + static_cast<std::ptrdiff_t>(values.size() / 2);
     std::nth_element(values.begin(), middle, values.end());
     return *middle;
-}
-std::string Normalized(const std::string& name) {
-    const size_t colon = name.find_last_of(':');
-    std::string result;
-    for (size_t i = colon == std::string::npos ? 0 : colon + 1; i < name.size(); ++i) {
-        const unsigned char c = static_cast<unsigned char>(name[i]);
-        if (std::isalnum(c)) result.push_back(static_cast<char>(std::tolower(c)));
-    }
-    if (result.rfind("mixamorig", 0) == 0) result.erase(0, 9);
-    return result;
 }
 // Matches the importer's path escaping so rebuilt paths look like imported ones.
 std::string PathComponent(const std::string& text) {
@@ -149,11 +136,11 @@ Selection Collect(const ModelAsset& model, int object) {
         if (!s.member[b]) continue;
         const int parent = bones[b].parent;
         if (parent >= 0 && s.member[static_cast<size_t>(parent)]) {
-            const std::string parentName = Normalized(bones[static_cast<size_t>(parent)].name);
+            const std::string parentName = HumanoidName(model.skeleton,static_cast<size_t>(parent));
             belowHips[b] = static_cast<uint8_t>(belowHips[static_cast<size_t>(parent)] || parentName == "hips" || parentName == "pelvis");
         }
         if (!belowHips[b]) continue;
-        const std::string name = Normalized(bones[b].name);
+        const std::string name = HumanoidName(model.skeleton,b);
         head = head || name == "head";
         hand = hand || name.find("hand") != std::string::npos;
     }
@@ -821,6 +808,23 @@ ArmFit TraceArm(const Grid& g, const Legs& legs, Geodesic& geo, bool left, float
             warnings.push_back(std::string("The ") + side + " arm touches the body; its shoulder was placed from body proportions.");
         }
     }
+    // On a narrow, tapering torso the expanding front can enter the
+    // ribcage before it jumps. Estimate its half-width below the armpit
+    // with several horizontal sections. Only use this floor on arms
+    // extended clear of the waist, where the sections exclude the hands.
+    if(tip.y>hipY&&reach>2.75f*std::abs(fit.shoulder.x-cx)){
+        std::vector<float> widths;
+        for(int s=0;s<5;++s){
+            const float y=hipY+(.40f+.05f*s)*(neckY-hipY);
+            float w=0;
+            for(const auto cell:LargestRegion(g,g.LayerAt(y)))
+                w=std::max(w,(left?1.f:-1.f)*(g.Center(cell).x-cx));
+            widths.push_back(w);
+        }
+        const float width=std::min({1.12f*Median(widths),.31f*reach,.36f*(neckY-hipY)});
+        if(std::abs(fit.shoulder.x-cx)<width)
+            fit.shoulder.x=cx+(left?width:-width);
+    }
     std::vector<XMFLOAT3> line{fit.shoulder};
     std::vector<size_t> lineBin{SIZE_MAX};
     for (size_t b = last; b >= 1; --b)
@@ -900,10 +904,29 @@ std::vector<size_t> SegmentSeeds(const Grid& g, const XMFLOAT3& a, const XMFLOAT
     for (const size_t c : all) if (g.solid[c]) inside.push_back(c);
     return inside.empty() ? all : inside;
 }
-struct Influence { std::array<uint8_t, 4> joints{}; std::array<float, 4> weights{}; };
+std::vector<size_t> WeldSurface(const Grid& g,const std::vector<XMFLOAT3>& points,std::vector<uint32_t>& weld) {
+    // Weld coincident vertices so seams receive identical weights.
+    const float quantum = g.h * 1e-3f;
+    XMFLOAT3 lo{FLT_MAX, FLT_MAX, FLT_MAX};
+    for (const XMFLOAT3& p : points) lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+    weld.assign(points.size(), 0);
+    std::vector<size_t> representative;
+    std::unordered_map<uint64_t, uint32_t> keys;
+    keys.reserve(points.size());
+    auto quantize = [&](float value, float start) { return static_cast<uint64_t>(std::llround((value - start) / quantum)) & 0x1FFFFFu; };
+    for (size_t v = 0; v < points.size(); ++v) {
+        const uint64_t key = quantize(points[v].x, lo.x) << 42 | quantize(points[v].y, lo.y) << 21 | quantize(points[v].z, lo.z);
+        const auto inserted = keys.emplace(key, static_cast<uint32_t>(representative.size()));
+        if (inserted.second) representative.push_back(v);
+        weld[v] = inserted.first->second;
+    }
+    return representative;
+}
+
 // Weights fall off with the geodesic distance through the body beyond the nearest bone.
 std::vector<Influence> SkinWeights(const Grid& g, const Legs& legs, const std::array<XMFLOAT3, JointCount>& joints,
-    const std::vector<XMFLOAT3>& points, const std::vector<uint32_t>& triangles, std::vector<uint32_t>& weld) {
+    const std::vector<XMFLOAT3>& points, const std::vector<uint32_t>& triangles, const std::vector<uint32_t>& weld,
+    const std::vector<size_t>& representative) {
     std::vector<int> weighted;
     for (int j = 0; j < JointCount; ++j) if (Joints[j].weighted) weighted.push_back(j);
     const size_t boneCount = weighted.size();
@@ -919,21 +942,6 @@ std::vector<Influence> SkinWeights(const Grid& g, const Legs& legs, const std::a
             seeds[b].insert(seeds[b].end(), cells.begin(), cells.end());
         }
         allSeeds.insert(allSeeds.end(), seeds[b].begin(), seeds[b].end());
-    }
-    // Weld coincident vertices so seams receive identical weights.
-    const float quantum = g.h * 1e-3f;
-    XMFLOAT3 lo{FLT_MAX, FLT_MAX, FLT_MAX};
-    for (const XMFLOAT3& p : points) lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
-    weld.assign(points.size(), 0);
-    std::vector<size_t> representative;
-    std::unordered_map<uint64_t, uint32_t> keys;
-    keys.reserve(points.size());
-    auto quantize = [&](float value, float start) { return static_cast<uint64_t>(std::llround((value - start) / quantum)) & 0x1FFFFFu; };
-    for (size_t v = 0; v < points.size(); ++v) {
-        const uint64_t key = quantize(points[v].x, lo.x) << 42 | quantize(points[v].y, lo.y) << 21 | quantize(points[v].z, lo.z);
-        const auto inserted = keys.emplace(key, static_cast<uint32_t>(representative.size()));
-        if (inserted.second) representative.push_back(v);
-        weld[v] = inserted.first->second;
     }
     const size_t vertexCount = representative.size();
     std::vector<Corners> corners(vertexCount);
@@ -1101,20 +1109,9 @@ bool NeedsAutoRig(const ModelAsset& model, int object) {
     }
 }
 
-AutoRigReport AutoRig(ModelAsset& model, int object) {
-    const Selection selection = Collect(model, object);
-    if (selection.object < 0 || selection.meshes.empty()) throw std::runtime_error("There is no mesh object to auto-rig.");
-    if (selection.humanoid) throw std::runtime_error("This object already has a humanoid skeleton.");
-    const Surface surface = Gather(model, selection);
-    const float height = surface.hi.y - surface.lo.y;
-    const float width = std::max(surface.hi.x - surface.lo.x, surface.hi.z - surface.lo.z);
-    if (!(height > 1e-6f) || height < 0.4f * width)
-        throw std::runtime_error("Auto-rig needs an upright character standing along +Y.");
-    AutoRigReport report;
-    report.object = selection.object;
-    report.vertices = surface.positions.size();
-    report.meshes = selection.meshes.size();
-    report.height = height;
+static std::vector<Influence> FitHumanoid(const Surface& surface, AutoRigReport& report, Landmarks& j,
+                                           std::vector<uint32_t>& weld,std::vector<int8_t>& contacts) {
+    const float height = report.height;
     std::vector<std::string>& warnings = report.warnings;
 
     Grid grid = Voxelize(surface.positions, surface.triangles);
@@ -1126,6 +1123,25 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
         for (XMFLOAT3& p : points) p = frame.Local(p);
         grid = Voxelize(points, surface.triangles);
         legs = FindLegs(grid);
+    }
+    const auto representatives=WeldSurface(grid,points,weld);
+    std::vector<Influence> segmented;
+    bool reverse=false;
+    if(FitSegmented(points,surface.triangles,weld,representatives.size(),j,segmented,reverse)){
+        if(reverse)report.forward=Mul(report.forward,-1.f);
+        return segmented;
+    }
+    // A long accessory or a wide hem can hide both feet and bias the
+    // principal axis. Recheck cardinal orientations for modular figures.
+    for(const XMFLOAT3 facing:{XMFLOAT3{0,0,-1},XMFLOAT3{-1,0,0}}){
+        if(std::abs(Dot(report.forward,facing))>.9999f)continue;
+        std::vector<XMFLOAT3> aligned=surface.positions;
+        const Frame cardinal(facing);
+        for(auto& p:aligned)p=cardinal.Local(p);
+        if(FitSegmented(aligned,surface.triangles,weld,representatives.size(),j,segmented,reverse)){
+            report.forward=reverse?Mul(facing,-1.f):facing;
+            return segmented;
+        }
     }
     if (!legs.found) warnings.push_back("The legs could not be separated; they were split down the middle.");
 
@@ -1148,7 +1164,6 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
     const float torso = neckJoint - hipY;
     if (torso <= 0.05f * height) throw std::runtime_error("The torso is too short to rig.");
 
-    std::array<XMFLOAT3, JointCount> j{};
     j[JHips] = {0.5f * (leftLeg.hip.x + rightLeg.hip.x), hipY + 0.08f * torso, 0.5f * (leftLeg.hip.z + rightLeg.hip.z)};
     j[JSpine] = Core(grid, dt, grid.LayerAt(hipY + 0.3f * torso));
     j[JChest] = Core(grid, dt, grid.LayerAt(hipY + 0.6f * torso));
@@ -1193,14 +1208,228 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
     for (int c : {JSpine, JChest, JNeck, JHead, JHeadTop}) if (symmetric) j[static_cast<size_t>(c)].x = cx;
     if (symmetric) j[JHips].x = cx;
 
+    auto skin=SkinWeights(grid, legs, j, points, surface.triangles, weld, representatives);
+    RefineHumanoidSkin(j,points,surface.triangles,weld,skin,contacts);
+    return skin;
+}
+
+namespace {
+using JointBones = std::array<uint32_t, JointCount>;
+void ApplySkin(ModelAsset& result, const Selection& selection, const Surface& surface,
+               const std::vector<Influence>& influences, const std::vector<uint32_t>& weld,
+               const JointBones& jointBone, bool bakeSurface) {
+    auto influenceAt = [&](size_t i) -> const Influence& { return influences[weld.empty() ? i : weld[i]]; };
+    const Pose pose = EvaluatePose(result.skeleton, nullptr, 0);
+    XMMATRIX placed=XMMatrixIdentity();
+    if(!bakeSurface){
+        // A saved object may have moved in Scene mode since the original
+        // bind. Keep its placement when changing only the weight palette.
+        const auto& binding=result.meshes.at(selection.meshes.front()).skin.front();
+        placed=XMLoadFloat4x4(&binding.inverseBind)*XMLoadFloat4x4(&pose.global.at(binding.bone));
+    }
+    for (size_t index = 0; index < selection.meshes.size(); ++index) {
+        MeshData& mesh = result.meshes[selection.meshes[index]];
+        const size_t base = surface.offsets[index];
+        std::array<int, JointCount> palette;
+        palette.fill(-1);
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            const Influence& influence = influenceAt(base + v);
+            for (size_t k = 0; k < 4; ++k) if (influence.weights[k] > 0) palette[influence.joints[k]] = 0;
+        }
+        mesh.skin.clear();
+        for (int joint = 0; joint < JointCount; ++joint) {
+            if (palette[static_cast<size_t>(joint)] < 0) continue;
+            palette[static_cast<size_t>(joint)] = static_cast<int>(mesh.skin.size());
+            SkinBinding binding;
+            binding.bone = jointBone[static_cast<size_t>(joint)];
+            XMStoreFloat4x4(&binding.inverseBind, placed*XMMatrixInverse(nullptr, XMLoadFloat4x4(&pose.global[binding.bone])));
+            mesh.skin.push_back(binding);
+        }
+        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
+            Vertex& vertex = mesh.vertices[v];
+            const Influence& influence = influenceAt(base + v);
+            if (bakeSurface) {
+                vertex.position = surface.positions[base + v];
+                vertex.normal = surface.normals[base + v];
+            }
+            vertex.joints = {};
+            vertex.weights = {};
+            for (size_t k = 0; k < 4; ++k) {
+                if (!(influence.weights[k] > 0)) continue;
+                vertex.joints[k] = static_cast<uint32_t>(palette[influence.joints[k]]);
+                vertex.weights[k] = influence.weights[k];
+            }
+        }
+    }
+}
+
+bool FindDefaultBones(const ModelAsset& model, const Selection& selection, JointBones& ids) {
+    size_t body = 0;
+    if (!selection.humanoid || !CostumeBody(model,selection.meshes,body)) return false;
+    const auto& bones = model.skeleton.bones;
+    const auto root = model.objects[selection.object].root;
+    for (size_t j = 0; j < JointCount; ++j) {
+        const auto& info = Joints[j];
+        const int parent = static_cast<int>(info.parent < 0 ? root : ids[info.parent]);
+        auto match = std::find_if(bones.begin(),bones.end(),[&](const Bone& b) {
+            if(PartName(b.name)!=info.name)return false;
+            if(b.parent==parent)return true;
+            // An already rigged object added by AppendModel has its original
+            // root just below the new group.
+            return info.parent<0&&b.parent>=0&&bones[b.parent].parent==parent&&
+                   selection.member[static_cast<size_t>(b.parent)];
+        });
+        if (match == bones.end()) return false;
+        ids[j] = static_cast<uint32_t>(match - bones.begin());
+    }
+    return true;
+}
+bool FindCheckBones(const ModelAsset& model,const Selection& selection,JointBones& ids) {
+    if(!selection.humanoid)return false;
+    const auto& bones=model.skeleton.bones;
+    const HumanoidMap joints(model.skeleton,&selection.member);
+    ids.fill(Unreached);
+    for(size_t j=0;j<JointCount;++j){
+        if(!Joints[j].weighted)continue;
+        const int i=joints.Find(HumanoidName(Joints[j].name));
+        if(i>=0)ids[j]=static_cast<uint32_t>(i);
+    }
+    // Twist and helper bones may occur between landmarks. Missing end sites,
+    // toes, collarbones and the neck do not prevent checks of the main chains.
+    for(int j=0;j<JointCount;++j){
+        if(ids[j]==Unreached){
+            if(!Joints[j].weighted||j==JLeftToes||j==JRightToes||j==JLeftShoulder||
+               j==JRightShoulder||j==JNeck)continue;
+            return false;
+        }
+        int parent=Joints[j].parent;
+        while(parent>=0&&ids[parent]==Unreached)parent=Joints[parent].parent;
+        if(parent<0)continue;
+        int i=bones[ids[j]].parent;
+        while(i>=0&&static_cast<uint32_t>(i)!=ids[parent])i=bones[i].parent;
+        if(i<0)return false;
+    }
+    return true;
+}
+}
+
+bool HasDefaultRig(const ModelAsset& model, int object) {
+    JointBones ids{};
+    return FindDefaultBones(model,Collect(model,object),ids);
+}
+
+bool HasStrayCostumeWeights(const ModelAsset& model,int object) {
+    JointBones ids{};
+    const auto selection=Collect(model,object);
+    if(!FindDefaultBones(model,selection,ids))return false;
+    // Only show the repair action proactively if an accessory actually has
+    // a limb influence. This avoids modifying a user's saved skin on load.
+    for(const auto index:selection.meshes){
+        const auto& m=model.meshes[index];
+        const auto n=PartName(m.name);
+        if(n!="Box004"&&n!="Plane004"&&n!="Box014"&&n!="Object004"&&n!="Box006")continue;
+        for(const auto& s:m.skin)
+            if(std::find(ids.begin()+JLeftShoulder,ids.end(),s.bone)!=ids.end())return true;
+    }
+    return false;
+}
+
+bool SupportsRigChecks(const ModelAsset& model,int object) {
+    JointBones ids{};
+    return FindCheckBones(model,Collect(model,object),ids);
+}
+
+AnimationClip RigCheckClip(const ModelAsset& model, int object, RigCheck type, std::string name) {
+    JointBones ids{};
+    const auto selection=Collect(model,object);
+    if(!FindCheckBones(model,selection,ids))throw std::runtime_error("Select a character with a complete humanoid rig.");
+    JointBones costume{};
+    return MakeCheck(model.skeleton,ids,type,std::move(name),FindDefaultBones(model,selection,costume));
+}
+
+bool RefitDefaultSkin(ModelAsset& model, int object) {
+    const auto selection = Collect(model,object);
+    JointBones ids{};
+    if (!FindDefaultBones(model,selection,ids)) throw std::runtime_error("The selected character is not the original LunaFlow rig.");
+    // AutoRig stores vertices in bind-world space. Avoid re-skinning these
+    // positions through a possibly rounded old palette on each repair.
+    Surface surface;
+    for (size_t m : selection.meshes) {
+        const auto& mesh = model.meshes[m];
+        surface.offsets.push_back(surface.positions.size());
+        for (const auto& v : mesh.vertices) {
+            const auto& p = v.position;
+            if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+                throw std::runtime_error("The mesh contains non-finite vertices.");
+            surface.positions.push_back(p);
+        }
+        for (auto index : mesh.indices)
+            if (index >= mesh.vertices.size()) throw std::runtime_error("A mesh index is out of range.");
+    }
+    Landmarks ignored{};
+    std::vector<Influence> skin;
+    if (!FitCostume(model,selection.meshes,surface.offsets,surface.positions,ignored,skin))
+        throw std::runtime_error("The original character surface or orientation has changed.");
+    bool changed = false;
+    for (size_t i = 0; i < selection.meshes.size() && !changed; ++i) {
+        const auto& mesh = model.meshes[selection.meshes[i]];
+        for (size_t v = 0; v < mesh.vertices.size() && !changed; ++v) {
+            const auto& a = mesh.vertices[v];
+            const auto& b = skin[surface.offsets[i]+v];
+            for (size_t k = 0; k < 4; ++k)
+                if (std::abs(a.weights[k] - b.weights[k]) > 1e-5f ||
+                    (b.weights[k] > 0 && (a.joints[k] >= mesh.skin.size() || mesh.skin[a.joints[k]].bone != ids[b.joints[k]]))) {
+                    changed = true;
+                    break;
+                }
+        }
+    }
+    if (!changed) return false;
+    ModelAsset result = model;
+    ApplySkin(result,selection,surface,skin,{},ids,false);
+    model = std::move(result);
+    return true;
+}
+
+AutoRigReport AutoRig(ModelAsset& model, int object, AutoRigOptions options) {
+    Selection selection = Collect(model, object);
+    if (selection.object < 0 || selection.meshes.empty()) throw std::runtime_error("There is no mesh object to auto-rig.");
+    if (selection.humanoid || selection.skinned) throw std::runtime_error("This object already has a skeleton or skin weights.");
+    AutoRigReport report;
+    report.object = selection.object;
+    report.references = ReferenceImagePlanes(model, selection.meshes);
+    for (const size_t m : report.references) {
+        selection.meshes.erase(std::remove(selection.meshes.begin(), selection.meshes.end(), m), selection.meshes.end());
+        report.warnings.push_back("Excluded modeling reference from the fit: " + model.meshes[m].name);
+    }
+    const Surface surface = Gather(model, selection);
+    const float height = surface.hi.y - surface.lo.y;
+    const float width = std::max(surface.hi.x - surface.lo.x, surface.hi.z - surface.lo.z);
+    if (!(height > 1e-6f) || height < 0.4f * width)
+        throw std::runtime_error("Auto-rig needs an upright character standing along +Y.");
+    report.vertices = surface.positions.size();
+    report.meshes = selection.meshes.size();
+    report.height = height;
+    std::vector<std::string>& warnings = report.warnings;
+    Landmarks j{};
     std::vector<uint32_t> weld;
-    const std::vector<Influence> influences = SkinWeights(grid, legs, j, points, surface.triangles, weld);
+    std::vector<Influence> influences;
+    std::vector<int8_t> contacts;
+    report.fittedCostume = FitCostume(model, selection.meshes, surface.offsets, surface.positions, j, influences);
+    if (!report.fittedCostume) {
+        influences = FitHumanoid(surface, report, j, weld, contacts);
+    }
+    const Frame frame(report.forward);
 
     // ---- Rebuild the scene with the new bones ----
     const auto& oldBones = model.skeleton.bones;
     const size_t nodeCount = oldBones.size();
     std::vector<uint8_t> referenced(nodeCount, 0), animated(nodeCount, 0), memberMesh(model.meshes.size(), 0);
     for (const size_t m : selection.meshes) memberMesh[m] = 1;
+    // Discard a guide-only node along with the sheet. Its parent is still
+    // retained if an object, a channel, an effect or another mesh uses it.
+    const bool removeSheet=options.removeCostumeReference&&report.fittedCostume;
+    if(removeSheet)for(size_t m:report.references)memberMesh[m]=1;
     for (const AnimationClip& clip : model.clips)
         for (const BoneTrack& track : clip.tracks) if (track.bone < nodeCount) animated[track.bone] = 1;
     for (const EffectData& effect : model.effects) if (effect.bone < nodeCount) referenced[effect.bone] = 1;
@@ -1223,14 +1452,14 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
     std::vector<std::string> oldPath;
     std::vector<uint8_t> renamed;
     std::set<std::string> reserved{"pelvis"}, names;
-    for (const JointInfo& info : Joints) { reserved.insert(Normalized(info.name)); names.insert(info.name); }
+    for (const JointInfo& info : Joints) { reserved.insert(HumanoidName(info.name)); names.insert(info.name); }
     for (size_t b = 0; b < nodeCount; ++b) {
         if (!keep[b]) continue;
         remap[b] = static_cast<int>(bones.size());
         Bone bone = oldBones[b];
         if (bone.parent >= 0) bone.parent = remap[static_cast<size_t>(bone.parent)];
         oldPath.push_back(bone.path);
-        renamed.push_back(static_cast<uint8_t>(selection.member[b] && reserved.count(Normalized(bone.name))));
+        renamed.push_back(static_cast<uint8_t>(selection.member[b] && reserved.count(HumanoidName(bone.name))));
         if (!renamed.back()) names.insert(bone.name);
         bones.push_back(std::move(bone));
     }
@@ -1255,6 +1484,15 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
         moved[i] = 1;
     }
     const uint32_t objectRoot = model.objects[static_cast<size_t>(selection.object)].root;
+    // Keep unqualified names for the first character. FBX animation channels
+    // require unique names if a second unrigged character is added.
+    std::string prefix;
+    auto occupied=[&](const std::string& p){
+        for(const auto& joint:Joints)for(const auto& bone:bones)
+            if(bone.name==p+joint.name)return true;
+        return false;
+    };
+    for(size_t n=objectRoot;occupied(prefix);++n)prefix="Object_"+std::to_string(n)+"_";
     const Pose oldPose = EvaluatePose(model.skeleton, nullptr, 0);
     std::array<XMFLOAT4X4, JointCount> jointGlobal{};
     std::array<uint32_t, JointCount> jointBone{};
@@ -1274,49 +1512,26 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
         }
         XMStoreFloat4x4(&jointGlobal[static_cast<size_t>(joint)], XMMatrixMultiply(Matrix(local), parentGlobal));
         jointBone[static_cast<size_t>(joint)] = static_cast<uint32_t>(bones.size());
-        const std::string path = bones[parent].path + "/" + PathComponent(Joints[joint].name);
-        bones.push_back({Joints[joint].name, path, static_cast<int>(parent), local});
+        const auto name=prefix+Joints[joint].name;
+        const std::string path = bones[parent].path + "/" + PathComponent(name);
+        bones.push_back({name, path, static_cast<int>(parent), local});
         report.bones.push_back(jointBone[static_cast<size_t>(joint)]);
         report.joints.push_back({Joints[joint].name, world});
     }
 
     ModelAsset result = model;
     result.skeleton.bones = std::move(bones);
-    const Pose pose = EvaluatePose(result.skeleton, nullptr, 0);
     for (size_t m = 0; m < result.meshes.size(); ++m)
         if (!memberMesh[m])
             for (SkinBinding& s : result.meshes[m].skin) if (s.bone < nodeCount) s.bone = static_cast<uint32_t>(remap[s.bone]);
-    for (size_t index = 0; index < selection.meshes.size(); ++index) {
-        MeshData& mesh = result.meshes[selection.meshes[index]];
-        const size_t base = surface.offsets[index];
-        std::array<int, JointCount> palette;
-        palette.fill(-1);
-        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
-            const Influence& influence = influences[weld[base + v]];
-            for (size_t k = 0; k < 4; ++k) if (influence.weights[k] > 0) palette[influence.joints[k]] = 0;
-        }
-        mesh.skin.clear();
-        for (int joint = 0; joint < JointCount; ++joint) {
-            if (palette[static_cast<size_t>(joint)] < 0) continue;
-            palette[static_cast<size_t>(joint)] = static_cast<int>(mesh.skin.size());
-            SkinBinding binding;
-            binding.bone = jointBone[static_cast<size_t>(joint)];
-            XMStoreFloat4x4(&binding.inverseBind, XMMatrixInverse(nullptr, XMLoadFloat4x4(&pose.global[binding.bone])));
-            mesh.skin.push_back(binding);
-        }
-        for (size_t v = 0; v < mesh.vertices.size(); ++v) {
-            Vertex& vertex = mesh.vertices[v];
-            const Influence& influence = influences[weld[base + v]];
-            vertex.position = surface.positions[base + v];
-            vertex.normal = surface.normals[base + v];
-            vertex.joints = {};
-            vertex.weights = {};
-            for (size_t k = 0; k < 4; ++k) {
-                if (!(influence.weights[k] > 0)) continue;
-                vertex.joints[k] = static_cast<uint32_t>(palette[influence.joints[k]]);
-                vertex.weights[k] = influence.weights[k];
-            }
-        }
+    ApplySkin(result,selection,surface,influences,weld,jointBone,true);
+    if(options.separateContacts&&!contacts.empty()){
+        const float limit=std::min(.024f*height,.10f*(j[JNeck].y-j[JHips].y));
+        for(size_t m=0;m<selection.meshes.size();++m)
+            report.separatedContacts+=SeparateWristContacts(result.meshes[selection.meshes[m]],surface.offsets[m],weld,
+                                                           contacts,report.forward,limit);
+        if(report.separatedContacts)
+            warnings.push_back("Separated tiny welded wrist/hip contacts on the rigged copy: "+std::to_string(report.separatedContacts));
     }
     for (AnimationClip& clip : result.clips) {
         for (BoneTrack& track : clip.tracks) if (track.bone < nodeCount) track.bone = static_cast<uint32_t>(remap[track.bone]);
@@ -1324,6 +1539,8 @@ AutoRigReport AutoRig(ModelAsset& model, int object) {
     }
     for (EffectData& effect : result.effects) if (effect.bone < nodeCount) effect.bone = static_cast<uint32_t>(remap[effect.bone]);
     for (SceneObject& o : result.objects) if (o.root < nodeCount) o.root = static_cast<uint32_t>(remap[o.root]);
+    if(removeSheet)for(auto it=report.references.rbegin();it!=report.references.rend();++it)
+        result.meshes.erase(result.meshes.begin()+*it);
     model = std::move(result);
     return report;
 }

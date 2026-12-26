@@ -21,7 +21,7 @@ void Icon(StepIcon icon){
         draw->AddCircleFilled(c,r+UiScale(1),ImGui::GetColorU32(ImVec4{.85f,.32f,.36f,1}));const float k=r*.45f;
         draw->AddLine({c.x-k,c.y-k},{c.x+k,c.y+k},IM_COL32_WHITE,line);draw->AddLine({c.x-k,c.y+k},{c.x+k,c.y-k},IM_COL32_WHITE,line);break;}
     case StepIcon::Stopped:draw->AddCircle(c,r,muted,0,line);draw->AddLine({c.x-r*.45f,c.y},{c.x+r*.45f,c.y},muted,line);break;
-    case StepIcon::Active:{const float a=static_cast<float>(ImGui::GetTime())*6;draw->PathArcTo(c,r,a,a+IM_PI*1.4f,16);draw->PathStroke(ImGui::GetColorU32(ImVec4{.72f,.58f,1,1}),line);break;}
+    case StepIcon::Active:{const float a=static_cast<float>(ImGui::GetTime())*6;draw->PathArcTo(c,r,a,a+IM_PI*1.4f,16);draw->PathStroke(ImGui::GetColorU32(ImVec4{.76f,.81f,.87f,1}),line);break;}
     case StepIcon::Pending:draw->AddCircle(c,r,muted,0,UiScale(1.2f));break;
     }
     ImGui::Dummy({h,h});ImGui::SameLine(0,ImGui::GetStyle().ItemInnerSpacing.x);
@@ -99,8 +99,8 @@ void EditorApp::PumpCopilot(float deltaTime){
         for(size_t i=0;i<model_.clips.size();++i)if(model_.clips[i].id==focus.clipId)selectedClip_=static_cast<int>(i);
         if(!focus.effectId.empty()){
             for(size_t i=0;i<model_.effects.size();++i)if(model_.effects[i].id==focus.effectId)selectedEffect_=static_cast<int>(i);
-            SelectWorkspace(2);options_.showEffects=true;
-        }else if(!focus.clipId.empty())SelectWorkspace(1);
+            SelectTarget(Target::Effect);options_.showEffects=true;
+        }else if(!focus.clipId.empty())SelectTarget(Target::Joint);
         for(size_t i=0;i<model_.skeleton.bones.size();++i)if(model_.skeleton.bones[i].path==focus.bonePath)selectedBone_=static_cast<int>(i);
         revealSelected_=true;editBone_=-1;editClip_=-1;nameClip_=-1;bindPose_=false;loop_=Clip().loop;SetTime(focus.time);playing_=focus.play;
         const auto& completed=editPlan_.Steps()[editPlan_.Completed()-1];status_=completed.description;
@@ -127,9 +127,9 @@ void EditorApp::CopilotProgress(){
         // bridge stage. No percentage is invented before a plan with known steps exists.
         ImGui::TextColored({.41f,.79f,.70f,1},"LunaFlow");ImGui::SameLine();ImGui::TextDisabled("Copilot Studio");
         const ImVec2 p=ImGui::GetCursorScreenPos();const float pulse=.5f+.5f*std::sin(static_cast<float>(ImGui::GetTime())*3.2f);
-        ImGui::GetWindowDrawList()->AddCircleFilled({p.x+line*.5f,p.y+line*.5f},line*(.20f+.10f*pulse),ImGui::GetColorU32(ImVec4{.72f,.58f,1,.55f+.45f*pulse}));
+        ImGui::GetWindowDrawList()->AddCircleFilled({p.x+line*.5f,p.y+line*.5f},line*(.20f+.10f*pulse),ImGui::GetColorU32(ImVec4{.48f,.84f,.75f,.55f+.45f*pulse}));
         ImGui::Dummy({line,line});ImGui::SameLine(0,ImGui::GetStyle().ItemInnerSpacing.x);
-        ShimmerText(T("생각 중…","Thinking…"),{.50f,.47f,.62f,1},{.97f,.95f,1,1});
+        ShimmerText(T("생각 중…","Thinking…"),{.45f,.55f,.54f,1},{.88f,1,.97f,1});
         ImGui::SameLine();ImGui::TextDisabled(T("%.0f초","%.0fs"),copilotElapsed_);
         ImGui::Indent(inset);
         if(!status_.empty())MutedWrapped(status_);
@@ -143,7 +143,7 @@ void EditorApp::CopilotProgress(){
         const auto& steps=editPlan_.Steps();const size_t total=steps.size(),done=editPlan_.Completed();
         if(editPlan_.Running()){
             char label[128];std::snprintf(label,sizeof(label),T("편집 적용 중 %zu/%zu","Applying edits %zu/%zu"),std::min(done+1,total),total);
-            ShimmerText(label,{.50f,.47f,.62f,1},{.97f,.95f,1,1});
+            ShimmerText(label,{.45f,.55f,.54f,1},{.88f,1,.97f,1});
         }
         ImGui::PushStyleColor(ImGuiCol_PlotHistogram,ImVec4{.55f,.42f,.95f,1});
         ImGui::ProgressBar(static_cast<float>(done)/static_cast<float>(total),{-1,UiScale(4)},"");ImGui::PopStyleColor();
