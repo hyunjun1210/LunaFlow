@@ -1,0 +1,25 @@
+{
+  "product": "LunaFlow",
+  "version": "0.2.0",
+  "type": "Software",
+  "category": "Animation & Modeling",
+  "platform": "Windows x64",
+  "defaultLanguage": "english",
+  "interfaceLanguages": ["english", "koreana"],
+  "full": {
+    "folder": "LunaFlow-Windows",
+    "executable": "LunaFlow.exe",
+    "country": "KR",
+    "currency": "KRW",
+    "basePrice": 9900,
+    "launchPrice": 9900,
+    "launchDiscountPercent": 0,
+    "otherMarkets": null
+  },
+  "demo": {
+    "folder": "LunaFlow-Demo-Windows",
+    "executable": "LunaFlowDemo.exe",
+    "price": 0
+  },
+  "status": "local-draft"
+}

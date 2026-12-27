@@ -105,6 +105,7 @@ Transform Decompose(FXMMATRIX matrix);
 XMFLOAT4 QuaternionFromDegrees(const XMFLOAT3& xyz);
 XMFLOAT3 DegreesFromQuaternion(const XMFLOAT4& rotation);
 double PlaybackDuration(const AnimationClip& clip);
+Transform SampleTrack(const BoneTrack&,double sourceTime,const Transform& bind);
 Pose EvaluatePose(const SkeletonData&, const AnimationClip*, double time, bool loop = false);
 void SetTransformKey(AnimationClip&, uint32_t bone, double sourceTime, const Transform&);
 void SetRotationKey(AnimationClip&, uint32_t bone, double sourceTime, const XMFLOAT4&);
@@ -117,6 +118,7 @@ ModelAsset ImportMotion(const std::filesystem::path&, float unitsToMeters = 1.0f
 std::vector<size_t> ReferenceImagePlanes(const ModelAsset&, const std::vector<size_t>& meshes);
 std::vector<std::string> RemoveReferenceImagePlanes(ModelAsset&);
 ModelAsset MakeDemoScene();
+ModelAsset MakeCourierScene();
 ModelAsset MakeCubeScene();
 void SaveClip(const std::filesystem::path&, const SkeletonData&, const AnimationClip&);
 AnimationClip LoadClip(const std::filesystem::path&, const SkeletonData&);

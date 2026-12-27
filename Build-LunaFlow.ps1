@@ -77,13 +77,6 @@ if (($staleCache -or $Reconfigure) -and (Test-Path -LiteralPath $buildPath)) {
             $dependency.Source = Join-Path $backupPath $dependency.Source.Substring($prefix.Length)
         }
     }
-    # The SDK client also keeps downloaded dependencies in build. Preserve its
-    # cache on relocation so an otherwise offline rebuild does not need NuGet.
-    $copilotCache = Join-Path $backupPath 'copilot-packages'
-    if (Test-Path -LiteralPath $copilotCache -PathType Container) {
-        New-Item -ItemType Directory -Path $buildPath -Force | Out-Null
-        Copy-Item -LiteralPath $copilotCache -Destination (Join-Path $buildPath 'copilot-packages') -Recurse
-    }
 }
 
 $configureArgs = @('-S', $projectRoot, '-B', $buildPath, '-A', 'x64')

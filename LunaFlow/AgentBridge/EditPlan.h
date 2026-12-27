@@ -4,8 +4,9 @@
 #include <map>
 
 namespace LunaFlow {
-inline constexpr const char* PlanRigChangedError="The character rig changed while Copilot was working. Send a new request.";
+inline constexpr const char* PlanRigChangedError="The character rig changed while the assistant was working. Send a new request.";
 inline constexpr const char* PlanSceneEditedError="Scene edits detected. Remaining AI steps were stopped.";
+const Json& EditOperations();
 std::string EditStateFingerprint(const ModelAsset&);
 Json EditSceneContext(const ModelAsset&,int clip,int bone,int effect,double time,Json request);
 struct PlanStepView { std::string description,operation,state="pending"; };

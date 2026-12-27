@@ -322,7 +322,7 @@ void EditorApp::Library() {
             LineGap();Heading(T("기본 캐릭터","Default character"));
             ImGui::TextWrapped("%s",T("이전 버전에서 저장한 스킨을 보정합니다. 뼈와 동작 키는 유지합니다.",
                                        "Update skin weights in older projects. Joints and keys are preserved."));
-            ImGui::BeginDisabled(Checking()||copilotActive_);
+            ImGui::BeginDisabled(Checking()||assistantActive_);
             if(ImGui::Button(T("스킨 가중치 보정###Refit","Refit skin###Refit"),{-1,0}))RepairCharacterSkin();
             ImGui::EndDisabled();
         }

@@ -1,90 +1,106 @@
+# Builds isolated full and demo directories and portable ZIPs. Never copy the build tree wholesale.
+[CmdletBinding()]
 param(
     [switch]$SkipBuild,
     [string]$Output = (Join-Path $PSScriptRoot 'dist')
 )
-# Builds a portable, sign-in-free LunaFlow demo: copy the folder (or zip) to any Windows 10/11 x64 PC and run LunaFlow.exe.
-# No .NET or Visual C++ install is needed. AI agents connect through settings.public.json (Copilot Studio "No authentication").
 $ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
 $root = $PSScriptRoot
 $release = Join-Path $root 'build\Release'
-$package = Join-Path $Output 'LunaFlow-Demo'
-$zip = Join-Path $Output 'LunaFlow-Demo.zip'
-
 if (-not $SkipBuild) {
-    $cmake = Get-Command cmake -ErrorAction SilentlyContinue
-    $cmake = if ($cmake) { $cmake.Source } else { 'C:\Program Files\CMake\bin\cmake.exe' }
-    & $cmake --build (Join-Path $root 'build') --config Release --target LunaFlow -- /nologo /v:m /nodeReuse:false
-    if ($LASTEXITCODE -ne 0) { throw 'LunaFlow build failed. Close LunaFlow.exe if it is running, then retry.' }
+    & (Join-Path $root 'Build-LunaFlow.ps1') -Configuration Release -Test
 }
-if (-not (Test-Path (Join-Path $release 'LunaFlow.exe'))) { throw "build\Release\LunaFlow.exe not found. Run Build-LunaFlow.ps1 first." }
-
-$agents = @(
-    @{ Folder = 'agent_service\copilot_client'; Name = 'animation' },
-    @{ Folder = 'LunaFlow-VFXAgent'; Name = 'VFX' },
-    @{ Folder = 'LunaFlow-HelpBot'; Name = 'help' })
-foreach ($agent in $agents) {
-    $settings = Join-Path $root "$($agent.Folder)\settings.public.json"
-    if (-not (Test-Path $settings)) { throw "Missing $($agent.Folder)\settings.public.json for the $($agent.Name) agent." }
-}
-
-if (Test-Path $package) { Remove-Item $package -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $package | Out-Null
-Write-Output 'Step 1/5: Copying the editor and its assets'
-Copy-Item (Join-Path $release 'LunaFlow.exe') $package
-foreach ($folder in 'Characters', 'Fonts', 'HelpBot', 'licenses', 'Shaders', 'Unity') {
-    $source = Join-Path $release $folder
-    if (Test-Path $source) { Copy-Item $source (Join-Path $package $folder) -Recurse }
-}
-
-Write-Output 'Step 2/5: Adding the Visual C++ runtime next to LunaFlow.exe'
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-if (-not (Test-Path $vswhere)) { throw 'vswhere.exe not found. Install Visual Studio with the C++ workload.' }
-$vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-$crt = Get-ChildItem (Join-Path $vs 'VC\Redist\MSVC') -Directory | Where-Object Name -Match '^\d+\.\d+' |
-    Sort-Object { [version]$_.Name } -Descending |
-    ForEach-Object { Get-ChildItem (Join-Path $_.FullName 'x64') -Directory -Filter 'Microsoft.VC14*.CRT' -ErrorAction SilentlyContinue } |
-    Select-Object -First 1
-if (-not $crt) { throw 'Visual C++ x64 redistributable files not found under the Visual Studio installation.' }
-Copy-Item (Join-Path $crt.FullName '*.dll') $package
-
-Write-Output 'Step 3/5: Publishing the self-contained AI connection worker'
-$worker = Join-Path $package 'agent_service\copilot_client\bin\Release\net10.0'
-& dotnet publish (Join-Path $root 'agent_service\copilot_client\CopilotConnection.csproj') --configuration Release --runtime win-x64 --self-contained true `
-    --output $worker --verbosity quiet "-p:RestorePackagesPath=$(Join-Path $root 'build\copilot-packages')" `
-    -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false
-if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
-& (Join-Path $worker 'CopilotConnection.exe') --self-test
-if ($LASTEXITCODE -ne 0) { throw 'The published worker failed its offline self-test.' }
-
-Write-Output 'Step 4/5: Adding sign-in-free agent settings, webcam mocap setup files and the guide'
-$secrets = @()
-foreach ($agent in $agents) {
-    $target = Join-Path $package $agent.Folder
-    New-Item -ItemType Directory -Force -Path $target | Out-Null
-    # Only the public settings ship; settings.local.json and sign-in caches stay on this PC.
-    Copy-Item (Join-Path $root "$($agent.Folder)\settings.public.json") $target
-    # Optional web channel secret (Set-DemoSecrets.ps1); without it the agent's public token endpoint is used.
-    $secret = Join-Path $root "$($agent.Folder)\directline.secret"
-    if (Test-Path $secret) { Copy-Item $secret $target; $secrets += $agent.Name }
-    else { Write-Warning "No directline.secret for the $($agent.Name) agent: it needs Copilot Studio 'No authentication' token access." }
-}
-$mocap = Join-Path $package 'LunaFlow-Mocap'
-New-Item -ItemType Directory -Force -Path $mocap | Out-Null
-foreach ($item in 'Tracker', 'Models', 'Setup.ps1', 'requirements.txt', 'README.ko.md', 'THIRD_PARTY.md') {
-    $source = Join-Path $root "LunaFlow-Mocap\$item"
-    if (Test-Path $source) { Copy-Item $source (Join-Path $mocap $item) -Recurse }
-}
-Get-ChildItem $mocap -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
-Copy-Item (Join-Path $root 'LunaFlow\Docs\Demo_README.ko.txt') (Join-Path $package 'README_KO.txt')
-$leaked = Get-ChildItem $package -Recurse -Force | Where-Object { $_.Name -in 'settings.local.json', '.auth', 'auth', '.venv' -or $_.Extension -eq '.msal' }
-if ($leaked) { throw "Private files must not ship: $($leaked.FullName -join ', ')" }
-
-Write-Output 'Step 5/5: Creating the zip'
-if (Test-Path $zip) { Remove-Item $zip -Force }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($package, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
-$size = (Get-Item $zip).Length / 1MB
-Write-Output ("Done: {0} ({1:N1} MB)" -f $zip, $size)
-if ($secrets) {
-    Write-Warning ("This ZIP contains Direct Line secrets for: {0}. Share it only for the demo, not in the public GitHub repo; regenerate the secrets in Copilot Studio afterwards." -f ($secrets -join ', '))
+$destination = [IO.Path]::GetFullPath($Output)
+$version = (Get-Content -LiteralPath (Join-Path $root 'LunaFlow-Unity\package.json') -Raw | ConvertFrom-Json).version
+$common = @(
+    'LunaFlowAgent.exe', 'Shaders\Skinned.hlsl',
+    'HelpBot\LunaFlow_Help.en.md', 'HelpBot\LunaFlow_Help.ko.md',
+    'Fonts\Pretendard-Regular.otf', 'Fonts\Pretendard-SemiBold.otf', 'Fonts\OFL.txt', 'Fonts\VERSION.txt',
+    'licenses\Assimp.txt', 'licenses\DearImGui.txt', 'licenses\ImGuizmo.txt', 'licenses\JSON.txt',
+    'licenses\Lucide.txt', 'licenses\zlib.txt', 'LunaFlow-Unity\package.json',
+    'LunaFlow-Unity\Editor.meta', 'LunaFlow-Unity\Runtime.meta', 'LunaFlow-Unity\Runtime\Format.meta',
+    'LunaFlow-Unity\Runtime\Shaders.meta', 'LunaFlow-Unity\Samples~\AnimatedSample\Courier.lunaflow',
+    'LunaFlow-Unity\Samples~\AnimatedSample\Wave.lunaflow'
+)
+# The curated list doubles as the Unity integration contract. Ship each asset with its GUID.
+foreach ($asset in @(
+    'README.md', 'Editor\EffectBuilder.cs', 'Editor\LunaFlow.UnityImporter.Editor.asmdef',
+    'Editor\LunaFlowImporterInspector.cs', 'Editor\LunaFlowProjectImporter.cs',
+    'Runtime\LunaFlow.UnityImporter.Runtime.asmdef', 'Runtime\LunaFlowEffect.cs',
+    'Runtime\LunaFlowPlayer.cs', 'Runtime\LunaFlowProjectAsset.cs', 'Runtime\Format\MotionSampler.cs',
+    'Runtime\Format\ProjectData.cs', 'Runtime\Format\ProjectValidator.cs', 'Runtime\Shaders\LunaFlowParticle.shader'
+)) {
+    $common += @("LunaFlow-Unity\$asset", "LunaFlow-Unity\$asset.meta")
+}
+$notices = [ordered]@{
+    'clipper\License.txt' = 'Clipper.txt'
+    'earcut-hpp\LICENSE' = 'Earcut.txt'
+    'openddlparser\LICENSE' = 'OpenDDL.txt'
+    'poly2tri\LICENSE' = 'Poly2Tri.txt'
+    'pugixml\LICENSE.md' = 'PugiXML.txt'
+    'rapidjson\license.txt' = 'RapidJSON.txt'
+    'utf8cpp\doc\LICENSE' = 'UTF8-CPP.txt'
+    'zip\UNLICENSE' = 'Zip.txt'
+    'zlib\LICENSE' = 'zlib-license.txt'
+}
+function Copy-ReleaseEntry([string]$Source, [string]$Relative, [string]$Folder) {
+    $entry = Get-Item -LiteralPath $Source -ErrorAction Stop
+    if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.Length -eq 0) {
+        throw "Invalid or empty release input $Relative"
+    }
+    $target = Join-Path $Folder $Relative
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+    [IO.File]::Copy($entry.FullName, $target, $false)
+}
+$packageNames = @('LunaFlow-Windows', 'LunaFlow-Demo-Windows')
+# Only build into a new location. Re-running the packager can never add stale files or erase user projects.
+foreach ($name in $packageNames) {
+    foreach ($target in @($name, "$name.zip")) {
+        if (Test-Path -LiteralPath (Join-Path $destination $target)) {
+            throw "$target already exists. Choose a fresh -Output directory."
+        }
+    }
+}
+[void][IO.Directory]::CreateDirectory($destination)
+foreach ($name in $packageNames) {
+    $demo = $name -eq 'LunaFlow-Demo-Windows'
+    $folder = Join-Path $destination $name
+    $main = if ($demo) { 'LunaFlowDemo.exe' } else { 'LunaFlow.exe' }
+    $files = $common + @($main)
+    if (-not $demo) { $files += @('Unity\Editor\LunaFlowImport.cs', 'Unity\Runtime\LunaFlowScene.cs') }
+    foreach ($file in $files) {
+        Copy-ReleaseEntry (Join-Path $release $file) $file $folder
+    }
+    foreach ($binary in @($main,'LunaFlowAgent.exe')) {
+        $info = (Get-Item -LiteralPath (Join-Path $folder $binary)).VersionInfo
+        if ($info.ProductVersion -ne $version -or $info.OriginalFilename -ne $binary) {
+            throw "Unexpected binary version for $binary. Rebuild Release."
+        }
+    }
+    $package = Get-Content -LiteralPath (Join-Path $folder 'LunaFlow-Unity\package.json') -Raw | ConvertFrom-Json
+    if ($package.version -ne $version) { throw 'The built Unity package version does not match.' }
+    foreach ($item in $notices.GetEnumerator()) {
+        Copy-ReleaseEntry (Join-Path $root ('build\_deps\assimp-src\contrib\' + $item.Key)) ('licenses\' + $item.Value) $folder
+    }
+    Copy-ReleaseEntry (Join-Path $root 'LunaFlow\THIRD_PARTY_NOTICES.md') 'Third-party notices.md' $folder
+    foreach ($guide in @('Start Here.txt','Start Here.ko.txt','Connections.md')) {
+        Copy-ReleaseEntry (Join-Path $root "Release\Player\$guide") $guide $folder
+    }
+    $zip = Join-Path $destination "$name.zip"
+    [IO.Compression.ZipFile]::CreateFromDirectory($folder, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try {
+        if ($archive.Entries.Count -ne ($files.Count + $notices.Count + 4)) { throw "Unexpected files in $name" }
+        foreach ($item in $archive.Entries) {
+            $entryPath = $item.FullName.Replace('\','/')
+            if (-not $entryPath.StartsWith("$name/") -or $entryPath -match '(?i)settings|\.env$|\.pdb$|\.fbx$|\.dll$|\.ps1$|\.py$|\.log$|\.secret$|/Characters/|/Tracker/|/Tests/') {
+                throw "Unexpected package file $entryPath"
+            }
+            if ($item.Length -le 0) { throw "Empty entry $entryPath" }
+        }
+    } finally { $archive.Dispose() }
+    Write-Host "Verified $name ($version), $($files.Count + $notices.Count + 4) files"
+    Get-FileHash -LiteralPath $zip -Algorithm SHA256
 }

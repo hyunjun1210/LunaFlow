@@ -10,7 +10,6 @@
 #include "Core/Particles.h"
 #include "AgentBridge/AgentSession.h"
 #include "AgentBridge/EditPlan.h"
-#include "AgentBridge/CopilotProcess.h"
 #include "Core/MotionRetarget.h"
 #include "Core/AutoRig.h"
 #include "Core/RigFit.h"
@@ -226,6 +225,11 @@ static void TestEditorFeatures(const std::filesystem::path& out) {
     for(size_t i=0;i<scene.clips.size();++i)SamePose(EvaluatePose(scene.skeleton,&scene.clips[i],.5),EvaluatePose(restored.model.skeleton,&restored.model.clips[i],.5));
     Json bad;{std::ifstream f(out/L"작업.lunaflow");f>>bad;}bad["scene"]["meshes"][0]["indices"][0]=999999;
     {std::ofstream f(out/"bad-project.json");f<<bad.dump();}Throws([&]{LoadProject(out/"bad-project.json");},"Broken project mesh rejected");
+    Require(!EditorSettings{}.korean && !LoadSettings(out/"no-prefs").korean,"English on the first run");
+    WriteJsonFile(out/"settings-empty.json",Json::object());
+    Require(!LoadSettings(out/"settings-empty.json").korean,"Missing language defaults to English");
+    WriteJsonFile(out/"settings-ko.json",{{"language","ko"}});
+    Require(LoadSettings(out/"settings-ko.json").korean,"Keep existing Korean preference");
     EditorSettings settings;settings.korean=false;settings.vsync=false;settings.limbIK=false;settings.frameLimit=240;settings.bakeFps=120;
     SaveSettings(out/"preferences.json",settings);auto saved=LoadSettings(out/"preferences.json");Require(!saved.korean&&!saved.vsync&&!saved.limbIK&&saved.frameLimit==240&&saved.bakeFps==120,"Language and frame preferences persist");
     const auto view=XMMatrixLookAtLH(XMVectorSet(0,.5f,-3,1),XMVectorSet(0,.5f,0,1),XMVectorSet(0,1,0,0));
@@ -1011,32 +1015,6 @@ static void TestRendering(const std::filesystem::path& out,const ModelAsset& ani
     context->ClearState();context->Flush();
     std::cout<<"PASS DX11 WARP shader compilation, skinning, resize, PNG, textured FBX/glTF"<<(debug?" (debug layer clean)":"")<<"\n";
 }
-static void TestLiveCopilot(const std::filesystem::path& out){
-    auto model=MakeDemoScene();AgentSession session;session.Reset();
-    auto request=EditSceneContext(model,0,9,-1,0,session.Draft(model,model.clips[0],"선택한 동작을 복제해서 1.5초로 줄이고, 복제한 동작의 선택된 오른손에 파란 불꽃 파티클을 붙여 재생해 줘. 초당 80개, 수명 1.5초로 해 줘."));
-    WriteJsonFile(out/"copilot-live-request.json",request);CopilotProcess bridge;
-    bridge.Submit(std::filesystem::path(LUNAFLOW_SOURCE_DIR).parent_path(),request);
-    const auto start=GetTickCount64();bool complete=false;
-    while(GetTickCount64()-start<360000&&!complete){
-        for(const auto& event:bridge.Poll()){
-            const auto state=event.value("status",std::string{});std::cout<<state<<": "<<event.value("message",std::string{})<<"\n";
-            if(state=="failed")throw std::runtime_error(event.value("message",std::string("SDK failed")));
-            if(state=="completed"){
-                WriteJsonFile(out/"copilot-live-response.json",event);
-                Require(event.contains("plan")&&event["plan"].is_object(),"Live agent returns a machine-readable plan");
-                EditPlan plan;plan.Begin(model,request,event["plan"]);while(plan.Running())plan.Advance(model);
-                Require(model.clips.size()==4&&model.effects.size()==1,"Live agent creates actual duplicate and particle effect");
-                Near(PlaybackDuration(model.clips.back()),1.5,.001,"Live plan changes actual clip timing");
-                Require(model.effects[0].bone==9&&model.effects[0].clipId==model.clips.back().id,"Live effect targets the right hand and duplicated clip");
-                ProjectData saved;saved.model=model;saved.selectedClipId=model.clips.back().id;saved.selectedBonePath=model.skeleton.bones[9].path;
-                SaveProject(out/"Copilot-live.lunaflow",saved);complete=true;
-            }
-        }
-        if(!complete)Sleep(50);
-    }
-    Require(complete,"Live SDK response timed out");
-    std::cout<<"PASS live Copilot Studio -> SDK worker -> validated animation/VFX execution -> saved project\n";
-}
 static void TestReferenceImagePlanes(){
     auto backdrop=[](float z){
         auto model=MakeEmptyScene();AddPrimitive(model,Primitive::Cube);const auto floor=AddPrimitive(model,Primitive::Plane);
@@ -1058,13 +1036,12 @@ static void TestReferenceImagePlanes(){
     Require(RemoveReferenceImagePlanes(lone).empty()&&lone.meshes.size()==1,"A model is never reduced to nothing");
     std::cout<<"PASS reference image plane cleanup keeps character, floor and intersecting planes\n";
 }
-int main(int argc,char** argv) {
+int main() {
     std::cout<<std::unitbuf;
     const HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     int code=0;
     try {
         const auto out=std::filesystem::current_path()/"test-output";std::filesystem::create_directories(out);
-        if(argc>1&&std::string(argv[1])=="--live-copilot"){TestLiveCopilot(out);return 0;}
         TestEvaluation();TestJson(out);TestEditorFeatures(out);TestReferenceImagePlanes();TestAgentBoundary();TestEditPlansAndProportions();TestDirectionalMotion(out);TestImportedRigSwordSwing();TestAutoRig();TestGeneralRigChecks();TestParticles(out);TestFbxExport(out);auto assembly=TestAssembly(out);auto animated=TestImport();TestRendering(out,animated,assembly);
         std::cout<<"All checks passed ("<<assertions<<" assertions). Artifacts: "<<out<<"\n";
     } catch(const std::exception& e) {std::cerr<<"FAIL: "<<e.what()<<"\n";code=1;}

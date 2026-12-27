@@ -65,7 +65,7 @@ bool EditorApp::EffectRange(float first,float span,float y,float row,double dura
     double begin=effect.start,end=effect.end;
     const float a=pixel(begin),b=pixel(end);
     Drag::Part part=Drag::None;
-    if(over&&!mocap_.active&&!copilotActive_&&std::abs(mouse.y-y)<=thickness+UiScale(2)){
+    if(over&&!mocap_.active&&!assistantActive_&&std::abs(mouse.y-y)<=thickness+UiScale(2)){
         if(std::min(std::abs(mouse.x-a),std::abs(mouse.x-b))<=grip)part=mouse.x<=(a+b)*.5f?Drag::Start:Drag::End;
         else if(mouse.x>a&&mouse.x<b&&end-begin<duration-1.e-6)part=Drag::Body;
     }
@@ -76,7 +76,7 @@ bool EditorApp::EffectRange(float first,float span,float y,float row,double dura
         const bool same=drag.effect==selectedEffect_&&drag.id==effect.id&&drag.clipId==effect.clipId&&
                         begin==drag.start&&end==drag.end;
         if(!same||ImGui::GetIO().AppFocusLost||ImGui::IsKeyPressed(ImGuiKey_Escape,false)||
-           ImGui::IsMouseClicked(1)||copilotActive_||mocap_.active){
+           ImGui::IsMouseClicked(1)||assistantActive_||mocap_.active){
             drag={};
             if(ImGui::IsItemActive())ImGui::ClearActiveID();
         }else{
@@ -161,13 +161,15 @@ void EditorApp::Timeline(float height) {
             ImGui::EndCombo();
         }
         if(!review_.active){
-        ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Button,Clear);
-        if(ImGui::Button("##record",{h,h}))OpenMocap();
-        ImGui::PopStyleColor();
-        const auto a=ImGui::GetItemRectMin();
-        ImGui::GetWindowDrawList()->AddCircleFilled({a.x+h*.5f,a.y+h*.5f},UiScale(5),ImGui::GetColorU32(IM_COL32(229,107,100,255)));
-        Tip(T("웹캠 모션캡처 열기","Open webcam motion capture"));
+        if(hasMocap_){
+            ImGui::SameLine();
+            ImGui::PushStyleColor(ImGuiCol_Button,Clear);
+            if(ImGui::Button("##record",{h,h}))OpenMocap();
+            ImGui::PopStyleColor();
+            const auto a=ImGui::GetItemRectMin();
+            ImGui::GetWindowDrawList()->AddCircleFilled({a.x+h*.5f,a.y+h*.5f},UiScale(5),ImGui::GetColorU32(IM_COL32(229,107,100,255)));
+            Tip(T("웹캠 모션캡처 열기","Open webcam motion capture"));
+        }
         if(target_!=Target::Effect){
             ImGui::SameLine();
             if(selectedKeyTime_>=0){

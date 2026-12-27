@@ -50,6 +50,13 @@ static XMFLOAT3 Lerp(const XMFLOAT3& a, const XMFLOAT3& b, float f) {
 static XMFLOAT4 Slerp(const XMFLOAT4& a, const XMFLOAT4& b, float f) {
     XMFLOAT4 r; XMStoreFloat4(&r, XMQuaternionNormalize(XMQuaternionSlerp(XMLoadFloat4(&a), XMLoadFloat4(&b), f))); return r;
 }
+Transform SampleTrack(const BoneTrack& track,double time,const Transform& bind){
+    Transform t;
+    t.translation=Sample(track.positions,time,bind.translation,Lerp);
+    t.scale=Sample(track.scales,time,bind.scale,Lerp);
+    t.rotation=Sample(track.rotations,time,bind.rotation,Slerp);
+    return t;
+}
 Pose EvaluatePose(const SkeletonData& s, const AnimationClip* clip, double time, bool loop) {
     if (!std::isfinite(time)) throw std::runtime_error("Pose time must be finite.");
     Pose result;
@@ -62,9 +69,7 @@ Pose EvaluatePose(const SkeletonData& s, const AnimationClip* clip, double time,
         for (const auto& track : clip->tracks) {
             if (track.bone >= result.local.size()) throw std::runtime_error("Track refers to a missing bone.");
             Transform& t = result.local[track.bone];
-            t.translation = Sample(track.positions, time, t.translation, Lerp);
-            t.scale = Sample(track.scales, time, t.scale, Lerp);
-            t.rotation = Sample(track.rotations, time, t.rotation, Slerp);
+            t=SampleTrack(track,time,t);
         }
     }
     result.global.resize(s.bones.size());

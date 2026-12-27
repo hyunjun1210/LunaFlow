@@ -2,7 +2,7 @@
 
 ## 복사할 것
 
-**이 `LunaFlow-Unity` 폴더 전체만** 집 프로젝트 옆에 추가합니다. C++ 소스, CMake, Copilot 설정, 기존 `unity_tools`에 대한 변경은 필요하지 않습니다. `Library`, `Temp`, `.test-project`, `Tools~/bin`, `Tools~/obj`, `Tools~/.build`는 검증용 산출물이므로 제외하세요.
+**이 `LunaFlow-Unity` 폴더 전체만** 집 프로젝트 옆에 추가합니다. C++ 소스, CMake, 모델 연결 설정, 기존 `unity_tools`에 대한 변경은 필요하지 않습니다. `Library`, `Temp`, `.test-project`, `Tools~/bin`, `Tools~/obj`, `Tools~/.build`는 검증용 산출물이므로 제외하세요.
 
 Unity Package Manager에서 복사한 폴더의 `package.json`을 선택합니다. Git을 사용한다면 이 폴더만 별도 커밋으로 추가하고 `.meta` 파일도 함께 보관합니다. `LunaFlow-Unity`는 독립 저장소로 옮겨도 부모 프로젝트 경로가 필요하지 않습니다.
 
@@ -33,4 +33,4 @@ Unity Package Manager에서 복사한 폴더의 `package.json`을 선택합니�
 3. 집 버전의 실제 파일을 가져와 재질, 뼈대, 각 동작과 VFX를 확인합니다.
 4. 같은 원본 파일을 다시 저장해 자동 갱신과 하위 AnimationClip 참조 유지를 확인합니다.
 
-이 패키지는 Unity 소비 측 기능입니다. Copilot API, 원본 에디터의 저장/FBX/체형 보정 기능을 수정하거나 대체하지 않습니다.
+이 패키지는 Unity 소비 측 기능입니다. 모델 API, 원본 에디터의 저장/FBX/체형 보정 기능을 수정하거나 대체하지 않습니다.

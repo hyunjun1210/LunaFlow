@@ -1,6 +1,6 @@
 {
   "name": "com.lunaflow.unity-importer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "LunaFlow Project Importer",
   "description": "Import LunaFlow .lunaflow projects directly as animated Unity prefabs, including meshes, skinning, materials and effects.",
   "unity": "6000.0",
@@ -12,6 +12,6 @@
   },
   "author": { "name": "LunaFlow" },
   "samples": [
-    { "displayName": "Animated sample", "description": "A self-contained project for testing direct .lunaflow import.", "path": "Samples~/AnimatedSample" }
+    { "displayName": "Animated sample", "description": "Try Courier with four animations and two thrusters, plus a small Wave test scene.", "path": "Samples~/AnimatedSample" }
   ]
 }

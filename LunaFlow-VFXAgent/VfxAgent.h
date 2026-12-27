@@ -16,5 +16,4 @@ struct VfxAgentState {
     bool scroll=false;
 };
 Json VfxAgentRequest(Json request,const VfxAgentState&);
-std::filesystem::path VfxAgentSettings(const std::filesystem::path& projectRoot);
 }

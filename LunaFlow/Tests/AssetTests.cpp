@@ -316,10 +316,8 @@ static void TestAutoRig(const ModelAsset& model,const std::vector<XMFLOAT3>& res
 
 int main(){
     try{
-        wchar_t executable[32768]{};
-        Require(GetModuleFileNameW(nullptr,executable,32768)>0,"Cannot locate packaged character.");
-        const auto path=std::filesystem::path(executable).parent_path()/"Characters"/"DefaultCharacter.fbx";
-        Require(std::filesystem::is_regular_file(path),"Default character must be packaged beside the application.");
+        const auto path=std::filesystem::path(LUNAFLOW_SOURCE_DIR)/"Assets"/"Characters"/"DefaultCharacter.fbx";
+        Require(std::filesystem::is_regular_file(path),"Development rig fixture is missing.");
         auto model=ImportScene(path);
         {
             auto raw=model;raw.source="renamed.fbx";

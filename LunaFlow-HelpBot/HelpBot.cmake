@@ -5,10 +5,11 @@ target_sources(lunaflow_core PRIVATE
   "${LUNAFLOW_HELP_BOT_DIR}/HelpBot.h")
 target_include_directories(lunaflow_core PUBLIC "${LUNAFLOW_HELP_BOT_DIR}")
 target_sources(lunaflow_editor PRIVATE "${LUNAFLOW_HELP_BOT_DIR}/EditorHelpBot.cpp")
-# The bundled manual answers offline and is the knowledge file uploaded to the Copilot Studio help agent.
+# Bundle English and Korean reference material for offline and optional model help.
 add_custom_target(LunaFlowHelpKnowledge ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${LUNAFLOW_HELP_BOT_DIR}/Knowledge" "$<TARGET_FILE_DIR:LunaFlow>/HelpBot")
 add_dependencies(LunaFlow LunaFlowHelpKnowledge)
+add_dependencies(LunaFlowDemo LunaFlowHelpKnowledge)
 add_executable(LunaFlowHelpBotTests "${LUNAFLOW_HELP_BOT_DIR}/Tests/HelpBotTests.cpp")
 target_link_libraries(LunaFlowHelpBotTests PRIVATE lunaflow_editor)
 add_dependencies(LunaFlowHelpBotTests LunaFlowAssets LunaFlowHelpKnowledge)

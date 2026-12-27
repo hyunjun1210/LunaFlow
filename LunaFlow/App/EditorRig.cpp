@@ -109,7 +109,7 @@ void EditorApp::RigLibrary(int object){
         ImGui::PushFont(UiFonts::regular,14);
     }else LineGap();
     Heading(T("리깅 점검","Rig check"));
-    ImGui::BeginDisabled(copilotActive_||mocap_.active);
+    ImGui::BeginDisabled(assistantActive_||mocap_.active);
     int item=0;
     auto row=[&](RigCheck type,const char* label,const char* compact,const char* detail){
         if(compactRows&&(item++%2))ImGui::SameLine(0,UiScale(3));

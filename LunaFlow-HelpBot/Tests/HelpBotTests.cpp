@@ -49,7 +49,7 @@ static void ParserTests(){
 
     const auto real=ParseHelpKnowledge(ReadFile(LUNAFLOW_HELP_KNOWLEDGE));
     Check(real.size()==20,"The bundled manual has twenty topics");
-    for(const char* id:{"start","camera","shortcuts","transform","character","autorig","keyframes","sword","ai-chat","vfx","vfx-ai","mocap","save","export","unity","settings","copilot-setup","helpbot","troubleshooting"})
+    for(const char* id:{"start","camera","shortcuts","transform","character","autorig","keyframes","sword","ai-chat","vfx","vfx-ai","mocap","save","export","unity","settings","ai-setup","helpbot","troubleshooting"})
         TopicIndex(real,id);
     ++checks;
     for(const auto& topic:real)Check(!topic.keywords.empty()&&!topic.body.empty(),"Every manual topic has keywords and text");
@@ -86,8 +86,14 @@ static void RankingTests(){
     Check(std::find(answer.suggestions.begin(),answer.suggestions.end(),topics[static_cast<size_t>(answer.topic)].title)==answer.suggestions.end(),"Suggestions never repeat the answered topic");
     answer=LocalHelpAnswer(topics,"zzqx qwvb",true);
     Check(answer.topic==-1&&answer.suggestions.size()==4&&Has(answer.text,"찾지 못했습니다"),"Unknown questions offer four topics to pick");
-    answer=LocalHelpAnswer(topics,"how do I move the camera",false);
-    Check(answer.text.rfind("(The bundled manual is written in Korean.)",0)==0,"English UI is told the manual is Korean");
+    const auto english=ParseHelpKnowledge(ReadFile(std::filesystem::path(LUNAFLOW_HELP_KNOWLEDGE).parent_path()/"LunaFlow_Help.en.md"));
+    Check(english.size()==topics.size(),"Both languages cover the same topics");
+    for(const auto& topic:topics)Check(TopicIndex(english,topic.id.c_str())>=0,"English topic present");
+    answer=LocalHelpAnswer(english,"how do I move the camera",false);
+    Check(answer.topic==TopicIndex(english,"camera")&&Has(answer.text,"WASD"),"English camera question gets English instructions");
+    Check(BestTopic(english,"How do I use a local LLM with Ollama?")=="ai-setup","Find local model settings");
+    Check(BestTopic(english,"Install the Unity importer")=="unity","Find the Unity handoff");
+    Check(BestTopic(english,"arm stretching into the torso")=="autorig","Find rig diagnosis");
     Check(Has(LocalHelpAnswer({},"camera",true).text,"HelpBot/LunaFlow_Help.ko.md"),"Missing manual explains where it should be");
 }
 
@@ -105,11 +111,11 @@ static void RequestTests(){
     Check(message.size()>=6+std::strlen("질문: 카메라 이동은?")&&message.substr(message.size()-std::strlen("질문: 카메라 이동은?"))=="질문: 카메라 이동은?","The question is the last line");
     Check(!Has(request["messageWithHistory"].get<std::string>(),"<history>"),"First turn has no history");
 
-    state.messages={{true,"검 휘두르기 어떻게 해?","",-1,{}},{false,"오른쪽 AI 대화에 요청하세요.","Copilot Studio",3,{}}};
+    state.messages={{true,"검 휘두르기 어떻게 해?","",-1,{}},{false,"오른쪽 AI 대화에 요청하세요.","Assistant",3,{}}};
     state.sessionId="help-session-fixed";state.conversationId="conv-7";
     request=HelpBotRequest(state,"Unity로는?",context,false);
     const auto withHistory=request["messageWithHistory"].get<std::string>();
-    Check(request["sessionId"]=="help-session-fixed"&&request["conversationId"]=="conv-7"&&request["language"]=="en","Follow-ups reuse the session and Copilot conversation");
+    Check(request["sessionId"]=="help-session-fixed"&&request["conversationId"]=="conv-7"&&request["language"]=="en","Follow-ups reuse the session and Assistant conversation");
     Check(Has(withHistory,"<history>\nUser: 검 휘두르기 어떻게 해?\nHelper: 오른쪽 AI 대화에 요청하세요.\n</history>\nQuestion: Unity로는?"),"History holds earlier turns in order, then the new question");
     Check(!Has(request["message"].get<std::string>(),"<history>"),"Resumed conversations send only the new turn");
     Check(Json::parse(request.dump())["messageWithHistory"]==withHistory,"Korean request survives JSON round trip");
@@ -123,15 +129,7 @@ static void RequestTests(){
     Reject([&]{HelpBotRequest(state,"   ",context,true);},"Blank questions are rejected");
     Reject([&]{HelpBotRequest(state,std::string(2001,'q'),context,true);},"Questions over 2000 bytes are rejected");
 
-    const auto root=std::filesystem::temp_directory_path()/("lunaflow-help-settings-"+NewClipId());
-    Reject([&]{HelpBotSettings(root);},"Missing help settings never fall back to another agent");
-    const auto config=root/"LunaFlow-HelpBot"/"settings.local.json";
-    std::filesystem::create_directories(config.parent_path());{std::ofstream file(config);file<<"{}";}
-    Check(HelpBotSettings(root)==config,"Resolve the dedicated help agent configuration");
-    const auto shared=root/"LunaFlow-HelpBot"/"settings.public.json";
-    {std::ofstream file(shared);file<<R"({"Authentication":"None"})";}
-    Check(HelpBotSettings(root)==shared,"Public sign-in-free help settings take priority");
-    std::filesystem::remove_all(root);
+
 }
 
 static void DisplayTests(){
@@ -159,7 +157,7 @@ struct EditorAppTestAccess {
     static void Stop(EditorApp& app){app.StopHelpBot();}
     static Json Context(const EditorApp& app){return app.HelpAppContext();}
     static void Workspace(EditorApp& app,int workspace){app.SelectTarget(static_cast<EditorApp::Target>(workspace));}
-    // Simulates a submitted Copilot Studio question without starting the worker process.
+    // Simulates a submitted Assistant question without starting the worker process.
     static Json Pretend(EditorApp& app,const std::string& question){
         auto& s=app.helpBot_;s.mode=0;
         auto request=HelpBotRequest(s,question,app.HelpAppContext(),app.settings_.korean);
@@ -217,8 +215,8 @@ static void UiTests(){
         for(int i=0;i<3;++i)frame(1000,700,i==2);
 
         auto request=Access::Pretend(app,"Unity로 내보내기");
-        Check(Has(request["messageWithHistory"].get<std::string>(),"카메라 WASD 이동")&&request["question"]=="Unity로 내보내기","Copilot request carries the earlier turn");
-        Check(request["message"].get<std::string>().find("- workspace: ")!=std::string::npos,"Copilot request carries editor state");
+        Check(Has(request["messageWithHistory"].get<std::string>(),"카메라 WASD 이동")&&request["question"]=="Unity로 내보내기","Assistant request carries the earlier turn");
+        Check(request["message"].get<std::string>().find("- workspace: ")!=std::string::npos,"Assistant request carries editor state");
         Check(!Access::Ask(app,"another"),"No second question while one is running");
         for(int i=0;i<3;++i)frame(1000,700,i==2);
         Access::Event(app,{{"requestId",request["requestId"]},{"sessionId",request["sessionId"]},{"status","running"},{"message","설명서를 찾는 중"}});
@@ -231,8 +229,8 @@ static void UiTests(){
             {"message","**Unity** 패키지를 [설치](https://x.y)하세요.[1]\n\n[1]: https://cite"},{"conversationId","conv-1"},
             {"suggestions",Json::array({"A"," ","B","C","D","E",5})}});
         const auto& reply=help.messages.back();
-        Check(!help.active&&help.request.is_null()&&help.conversationId=="conv-1","Completion stores the Copilot conversation");
-        Check(reply.text=="Unity 패키지를 설치 (https://x.y)하세요."&&reply.source=="Copilot Studio","Copilot answer is shown as plain text");
+        Check(!help.active&&help.request.is_null()&&help.conversationId=="conv-1","Completion stores the Assistant conversation");
+        Check(reply.text=="Unity 패키지를 설치 (https://x.y)하세요."&&reply.source=="Assistant","Assistant answer is shown as plain text");
         Check(reply.thought>=2.5f&&reply.thought<3&&reply.suggestions==std::vector<std::string>({"A","B","C","D"}),"Answer keeps thinking time and up to four follow-up chips");
         for(int i=0;i<3;++i)frame(1000,700,i==2);
         request=Access::Pretend(app,"다음 질문");
@@ -253,8 +251,9 @@ static void UiTests(){
         for(int i=0;i<3;++i)frame(1000,700,i==2);
 
         const auto state=Access::Context(app);
-        for(const char* key:{"workspace","uiLanguage","characterFile","projectFile","unsavedChanges","boneCount","needsAutoRig","motionCount","effectCount","webcamMocapOpen","animationAiBusy","animationAgentConfigured","aiSignInRequired","vfxAgentConfigured"})
+        for(const char* key:{"workspace","uiLanguage","edition","unsavedChanges","boneCount","needsAutoRig","motionCount","effectCount","webcamMocapOpen","animationAiBusy","modelConfigured","mcpEnabled"})
             Check(state.contains(key),"Editor state includes the documented fields");
+        Check(!state.contains("characterFile")&&!state.contains("projectFile"),"Help omits private file names");
         Check(Json::parse(state.dump())==state,"Editor state is valid JSON");
         Access::Workspace(app,2);Check(Access::Context(app)["workspace"]=="VFX","Editor state follows the active workspace");
         for(int i=0;i<3;++i)frame(1000,700,i==2);

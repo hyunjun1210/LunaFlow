@@ -4,47 +4,55 @@
 #include "App/UiTheme.h"
 #include "App/UiKit.h"
 #include <commdlg.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 
 namespace LunaFlow {
-EditorApp::EditorApp(HWND window,ID3D11Device* device,ID3D11DeviceContext* context,const std::filesystem::path& shaders,const std::filesystem::path& preferences):window_(window) {
-    wchar_t executable[MAX_PATH]{};GetModuleFileNameW(nullptr,executable,MAX_PATH);
-    settingsPath_=preferences.empty()?std::filesystem::path(executable).parent_path()/L"EditorSettings.json":preferences;
-    settings_=LoadSettings(settingsPath_);
+namespace {
+std::filesystem::path PreferencesPath(bool demo){
+    PWSTR path=nullptr;
+    if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,KF_FLAG_DEFAULT,nullptr,&path)))
+        throw std::runtime_error("Cannot locate your local application data.");
+    auto root=std::filesystem::path(path)/L"LunaFlow";
+    CoTaskMemFree(path);
+    if(demo)root/=L"Demo";
+    return root/L"EditorSettings.json";
+}
+}
+EditorApp::EditorApp(HWND window,ID3D11Device* device,ID3D11DeviceContext* context,const std::filesystem::path& shaders,const std::filesystem::path& preferences,bool demo)
+    :window_(window),demo_(demo) {
+    settingsPath_=preferences.empty()?PreferencesPath(demo_):preferences;
+    auto loadFrom=settingsPath_;
+    if(preferences.empty()){
+        connection_=LoadConnection();
+        std::error_code ec;
+        if(!demo_&&!std::filesystem::exists(settingsPath_,ec))loadFrom=AgentExecutable().parent_path()/L"EditorSettings.json";
+    }
+    std::error_code trackerError;
+    hasMocap_=std::filesystem::is_regular_file(AgentExecutable().parent_path()/L"LunaFlow-Mocap"/L"Tracker"/L"tracker.py",trackerError);
+    settings_=LoadSettings(loadFrom);
     renderer_.Initialize(device,context,shaders);renderer_.Resize(900,650);
     LoadDefaultCharacter();
 }
-void EditorApp::LoadDefaultCharacter() {
-    wchar_t executable[MAX_PATH]{};GetModuleFileNameW(nullptr,executable,MAX_PATH);
-    const auto character=std::filesystem::path(executable).parent_path()/L"Characters"/L"DefaultCharacter.fbx";
-    try {
-        auto model=ImportScene(character);
-        const auto references=RemoveReferenceImagePlanes(model);
-        for(const auto& name:references)model.warnings.push_back("Modeling reference image plane hidden from the default character: "+name);
-        // The bundled FBX is an unskinned mesh; rig it so humanoid motions work out of the box.
-        bool rigged=false;
-        if(NeedsAutoRig(model)){
-            try{
-                const auto report=AutoRig(model);rigged=true;
-                for(const auto& warning:report.warnings)model.warnings.push_back("Auto rig: "+warning);
-            }catch(const std::exception& e){model.warnings.push_back(std::string("Auto rig failed: ")+e.what());}
-        }
-        UseModel(std::move(model));
-        if(rigged){
-            options_.skeleton=false;handleVisible_=false;
-            auto& bones=model_.skeleton.bones;
-            const auto arm=std::find_if(bones.begin(),bones.end(),[](const auto& b){return b.name=="RightUpperArm";});
-            if(arm!=bones.end())selectedBone_=static_cast<int>(arm-bones.begin());
-            status_=T("기본 캐릭터  ·  리깅 완료","Default character  ·  Rig ready");
-        }
-        else if(std::none_of(model_.meshes.begin(),model_.meshes.end(),[](const auto& mesh){return mesh.skin.size()>1;}))
-            status_=T("기본 캐릭터를 열었습니다. 이 FBX에는 스킨 리깅이 없어 사람형 동작을 만들려면 리깅된 모델이 필요합니다.","Default character opened. This FBX has no skin rig; humanoid motion requires a rigged model.");
-    }catch(const std::exception&){
-        UseModel(MakeDemoScene());
-        status_=T("기본 캐릭터를 열 수 없어 예제 캐릭터를 표시합니다.","Could not open the default character; showing the sample character.");error_=true;
-    }
+void EditorApp::LoadDefaultCharacter(){
+    auto p=MakeCourierProject();UseModel(std::move(p.model));
+    camera_.target=p.cameraTarget;camera_.yaw=p.cameraYaw;camera_.pitch=p.cameraPitch;camera_.distance=p.cameraDistance;
+    options_.skeleton=false;handleVisible_=false;
+    const auto& bones=model_.skeleton.bones;
+    const auto arm=std::find_if(bones.begin(),bones.end(),[&](const auto& b){return b.path==p.selectedBonePath;});
+    if(arm!=bones.end())selectedBone_=static_cast<int>(arm-bones.begin());
+    status_=demo_?T("체험판  ·  저장과 내보내기는 정식판에서 사용할 수 있습니다.","Demo  ·  Saving and export require the full version."):
+        T("Space  재생     Ctrl+Space  미리보기     내보내기에서 Unity로 보내기","Space  Play     Ctrl+Space  Preview     Export to try this scene in Unity");
+}
+void EditorApp::DemoLimit(){
+    status_=T("체험판에서는 저장할 수 없습니다. 내보내기에서 Unity용 샘플을 사용해 보세요.",
+        "Saving and export require the full version. Use Export to try the included Unity sample.");
+    error_=false;
+}
+void EditorApp::PumpMcp(){
+    mcp_.Pump([this](const Json& tool){return McpTool(tool);});
 }
 const char* EditorApp::ClipLabel(const AnimationClip& c) const {
     if(c.id=="example-1"&&c.name=="Arm raise")return T("팔 올리기","Arm raise");
@@ -52,6 +60,10 @@ const char* EditorApp::ClipLabel(const AnimationClip& c) const {
     if(c.id=="example-3"&&c.name=="Torso turn")return T("몸통 돌리기","Torso turn");
     if(c.id=="example-4"&&c.name=="Wave")return T("손 흔들기","Wave");
     if(c.id=="bind-pose"&&c.name=="Bind pose")return T("기준 자세","Bind pose");
+    if(c.id=="courier-wave"&&c.name=="Signal wave")return T("손 흔들기","Signal wave");
+    if(c.id=="courier-walk"&&c.name=="Walk cycle")return T("걷기","Walk cycle");
+    if(c.id=="courier-jump"&&c.name=="Jet jump")return T("제트 점프","Jet jump");
+    if(c.id=="courier-idle"&&c.name=="Idle")return T("대기","Idle");
     if(c.id=="demo-wave"&&c.name=="Wave / right hand")return T("손 흔들기","Wave");
     if(c.id=="demo-idle"&&c.name=="Idle / breathing")return T("대기 / 호흡","Idle / breathing");
     if(c.id=="demo-walk"&&c.name=="Walk / in place")return T("제자리 걷기","Walk / in place");
@@ -74,13 +86,15 @@ void EditorApp::UseModel(ModelAsset next) {
     if(mocap_.active)throw std::runtime_error("Stop the webcam before replacing the scene.");
     SetReview(false);keyDrag_={};rangeDrag_={};target_=Target::Joint;tool_=Tool::Rotate;
     libraryTab_=LibraryTab::Motions;selectLibraryTab_=true;
-    CancelCopilot();editPlan_=EditPlan{};hasProportionReport_=false;motionSource_.reset();
+    CancelAssistant();editPlan_=EditPlan{};hasProportionReport_=false;motionSource_.reset();
     renderer_.SetModel(next);model_=std::move(next);
     check_={};handleVisible_=true;options_.weights=false;boneFilter_[0]=0;
     selectedClip_=0;selectedBone_=0;time_=0;editBone_=-1;editClip_=-1;primitiveCount_=0;revealSelected_=true;selectedEffect_=-1;
     dirty_=false;bindPose_=false;playing_=false;draggingBone_=false;ClearHistory();nameClip_=-1;projectPath_.clear();selectedKeyTime_=-1;
     loop_=Clip().loop;
-    agent_.Reset();vfxAgent_=VfxAgentState{};copilotVfx_=false;
+    sceneSession_=NewClipId();
+    if(mcpReview_.Pending())mcpReview_.state="stale";
+    agent_.Reset();ClearAssistantHistory();
     renderer_.FitCamera(camera_);camera_.orthographic=false;viewAxis_=-1;autoOrtho_=false;tween_=1;
     pose_=EvaluatePose(model_.skeleton,&Clip(),time_);status_.clear();
 }
@@ -100,6 +114,7 @@ void EditorApp::LoadModel(const std::filesystem::path& path) {
     RequestSceneChange([this,path]{Try([&]{UseModel(ImportScene(path,unitsToMeters_));status_=std::string(T("불러옴: ","Opened: "))+path.filename().u8string();});});
 }
 std::filesystem::path EditorApp::Dialog(bool save,const wchar_t* filter,const wchar_t* extension,const wchar_t* filename) {
+    if(save&&demo_){DemoLimit();return {};}
     wchar_t file[32768]{};wcsncpy_s(file,filename,_TRUNCATE);
     OPENFILENAMEW ofn{};ofn.lStructSize=sizeof(ofn);ofn.hwndOwner=window_;ofn.lpstrFilter=filter;
     ofn.lpstrFile=file;ofn.nMaxFile=32768;ofn.lpstrDefExt=extension;
@@ -162,6 +177,7 @@ void EditorApp::PushUndo(UndoState state,bool coalesceDrag) {
     if(coalesceDrag&&active!=0&&active==undoDragId_)return;
     undoDragId_=coalesceDrag?active:0;
     if(state.scene||state.effects){state.bone=selectedBone_;state.target=target_;state.effect=selectedEffect_;}
+    state.unsaved=dirty_;
     undo_.push_back(std::move(state));TrimHistory(undo_);
 }
 void EditorApp::ClearHistory(){undo_.clear();redo_.clear();undoDragId_=0;}
@@ -169,11 +185,11 @@ void EditorApp::Undo(){StepHistory(false);}
 void EditorApp::Redo(){StepHistory(true);}
 void EditorApp::StepHistory(bool redo) {
     if(Checking())FinishCheck(false);
-    if(copilotActive_)CancelCopilot();
+    if(assistantActive_)CancelAssistant();
     auto& from=redo?redo_:undo_;auto& to=redo?undo_:redo_;
     if(from.empty())return;auto previous=std::move(from.back());from.pop_back();undoDragId_=0;
     const bool clipValid=previous.clip>=0&&previous.clip<static_cast<int>(model_.clips.size());
-    UndoState current;current.clip=previous.effects||previous.scene?selectedClip_:previous.clip;
+    UndoState current;current.unsaved=dirty_;current.clip=previous.effects||previous.scene?selectedClip_:previous.clip;
     if(previous.effects){
         current.effects=std::make_shared<std::vector<EffectData>>(model_.effects);
         current.effect=selectedEffect_;current.target=target_;current.bone=selectedBone_;
@@ -190,7 +206,7 @@ void EditorApp::StepHistory(bool redo) {
         if(target_==Target::Effect&&previous.effect>=0&&static_cast<size_t>(previous.effect)<model_.effects.size()&&
            (model_.effects[previous.effect].clipId.empty()||model_.effects[previous.effect].clipId==Clip().id))
             SelectEffect(previous.effect);
-        dirty_=true;playing_=false;
+        dirty_=previous.unsaved;playing_=false;
         status_=redo?T("효과 수정을 다시 실행했습니다.","Effect edit redone."):T("효과 수정을 되돌렸습니다.","Effect edit undone.");
         return;
     }
@@ -203,14 +219,14 @@ void EditorApp::StepHistory(bool redo) {
             selectedBone_=std::clamp(previous.bone<0?selectedBone_:previous.bone,0,std::max(0,last));
             selectedEffect_=std::min(previous.effect,static_cast<int>(model_.effects.size())-1);
             if(previous.bone>=0&&target_!=previous.target)SelectTarget(previous.target);
-            revealSelected_=true;editBone_=-1;dirty_=true;SetTime(time_);
+            revealSelected_=true;editBone_=-1;dirty_=previous.unsaved;SetTime(time_);
         });
         if(!error_){loop_=Clip().loop;nameClip_=-1;selectedKeyTime_=-1;status_=redo?T("장면 수정을 다시 실행했습니다.","Scene edit redone."):T("장면 수정을 되돌렸습니다.","Scene edit undone.");}
         return;
     }
     if(!clipValid)return;
     selectedClip_=previous.clip;previous.value.revision=Clip().revision+1;Clip()=std::move(previous.value);time_=std::min(time_,PlaybackDuration(Clip()));nameClip_=-1;loop_=Clip().loop;
-    playing_=false;dirty_=true;editBone_=-1;pose_=EvaluatePose(model_.skeleton,&Clip(),time_);
+    playing_=false;dirty_=previous.unsaved;editBone_=-1;pose_=EvaluatePose(model_.skeleton,&Clip(),time_);
     status_=redo?T("동작 수정을 다시 실행했습니다.","Motion edit redone."):T("마지막 동작 수정을 되돌렸습니다.","Last motion edit undone.");
 }
 void EditorApp::DuplicateClip() {
@@ -247,14 +263,20 @@ void EditorApp::OpenProject(std::filesystem::path path) {Try([&]{
     camera_.target=project.cameraTarget;camera_.yaw=project.cameraYaw;camera_.pitch=project.cameraPitch;camera_.distance=project.cameraDistance;tween_=1;
     loop_=Clip().loop;SetTime(project.time);dirty_=false;status_=T("프로젝트를 복원했습니다.","Project restored.");});
 });}
-bool EditorApp::SaveCurrentProject(bool saveAs) {bool saved=false;Try([&]{
-    auto path=projectPath_;if(saveAs||path.empty())path=Dialog(true,L"LunaFlow project (*.lunaflow)\0*.lunaflow\0\0",L"lunaflow",L"Project.lunaflow");if(path.empty())return;
+bool EditorApp::SaveCurrentProject(bool saveAs,const std::filesystem::path& suggested) {
+    if(demo_){DemoLimit();return false;}
+    bool saved=false;Try([&]{
+    auto path=projectPath_;if(saveAs||path.empty())path=Dialog(true,L"LunaFlow project (*.lunaflow)\0*.lunaflow\0\0",L"lunaflow",suggested.empty()?L"Project.lunaflow":suggested.c_str());if(path.empty())return;
     ProjectData project;project.model=model_;project.selectedClipId=Clip().id;project.time=time_;
     const int bone=Checking()&&check_.previousBone>=0?check_.previousBone:selectedBone_;
     project.selectedBonePath=model_.skeleton.bones.at(bone).path;
     const auto camera=review_.active?review_.editCamera:CameraGoal();
     project.cameraTarget=camera.target;project.cameraYaw=camera.yaw;project.cameraPitch=camera.pitch;project.cameraDistance=camera.distance;
-    SaveProject(path,project);projectPath_=path;dirty_=false;saved=true;status_=T("전체 프로젝트를 저장했습니다.","Entire project saved.");
+    SaveProject(path,project);projectPath_=path;
+    // Saving moves the clean point even when there are entries on both stacks.
+    for(auto& state:undo_)state.unsaved=true;
+    for(auto& state:redo_)state.unsaved=true;
+    undoDragId_=0;dirty_=false;saved=true;status_=T("전체 프로젝트를 저장했습니다.","Entire project saved.");
 });return saved;}
 void EditorApp::RequestSceneChange(std::function<void()> action){if(mocap_.active){status_=T("먼저 웹캠을 종료하세요.","Stop the webcam first.");error_=true;return;}if(dirty_)pendingSceneChange_=std::move(action);else Try(action);}
 void EditorApp::PendingChanges() {
@@ -275,9 +297,9 @@ void EditorApp::PendingChanges() {
         const float rowWidth=saveWidth+discardWidth+cancelWidth+style.ItemSpacing.x*2;
         const bool stacked=rowWidth>maxWidth;
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX()+maxWidth);
-        ImGui::TextUnformatted(T("현재 프로젝트의 변경 내용을 저장할까요?","Save changes to the current project?"));ImGui::PopTextWrapPos();
+        ImGui::TextUnformatted(demo_?T("체험판에서는 저장할 수 없습니다. 변경 내용을 버릴까요?","The demo cannot save projects. Discard these changes?"):T("현재 프로젝트의 변경 내용을 저장할까요?","Save changes to the current project?"));ImGui::PopTextWrapPos();
         auto proceed=[&]{if(closeRequested_)quitRequested_=true;else{auto action=std::move(pendingSceneChange_);pendingSceneChange_={};Try(action);}closeRequested_=false;ImGui::CloseCurrentPopup();};
-        if(ImGui::Button(save,{stacked?maxWidth:saveWidth,0})){if(SaveCurrentProject())proceed();}if(!stacked)ImGui::SameLine();
+        if(!demo_){if(ImGui::Button(save,{stacked?maxWidth:saveWidth,0})){if(SaveCurrentProject())proceed();}if(!stacked)ImGui::SameLine();}
         if(ImGui::Button(discard,{stacked?maxWidth:discardWidth,0}))proceed();if(!stacked)ImGui::SameLine();
         if(ImGui::Button(cancel,{stacked?maxWidth:cancelWidth,0})||ImGui::IsKeyPressed(ImGuiKey_Escape,false)){closeRequested_=false;pendingSceneChange_={};ImGui::CloseCurrentPopup();}ImGui::EndPopup();
     }
@@ -304,20 +326,22 @@ bool& EditorApp::ChatVisible(){
 }
 void EditorApp::Frame(float deltaTime) {
     if(Checking()&&!review_.active){
-        if(mocap_.active||target_!=Target::Joint||copilotActive_)FinishCheck(false);
+        if(mocap_.active||target_!=Target::Joint||assistantActive_)FinishCheck(false);
         else if(check_.playing)check_.time=std::fmod(check_.time+std::min(deltaTime,.25f),check_.clip.duration);
     }
     PumpMocap(deltaTime);
     // Webcam capture owns the pose; AI edits, playback and shortcuts wait until it stops.
-    if(!mocap_.active)PumpCopilot(deltaTime);
+    if(!mocap_.active)PumpAssistant(deltaTime);
     PumpHelpBot(deltaTime);
+    PumpMcp();
     const auto selectedId=Clip().id;bool agentChanged=false;auto agentMessages=mocap_.active?std::vector<std::string>{}:agent_.Drain(model_,&agentChanged);
     if(!agentMessages.empty()){
         selectedClip_=std::min(selectedClip_,static_cast<int>(model_.clips.size()-1));
         for(size_t i=0;i<model_.clips.size();++i)if(model_.clips[i].id==selectedId)selectedClip_=static_cast<int>(i);
         for(auto& message:agentMessages)messages_.push_back({false,std::move(message),{}});
         if(agentChanged){
-            dirty_=true;
+            for(auto& state:undo_)state.unsaved=true;
+            redo_.clear();dirty_=true;
             if(review_.active)review_.clip=std::clamp(review_.clip,0,static_cast<int>(model_.clips.size())-1);
         }
         chatScroll_=true;editClip_=-1;time_=std::min(time_,PlaybackDuration(Clip()));
@@ -375,10 +399,11 @@ void EditorApp::Frame(float deltaTime) {
         const float inspectorHeight=inspector?(visible?std::min(height*(target_==Target::Effect?.60f:.55f),
             std::max(height-chatMinimum-style.ItemSpacing.y,1.0f)):std::max(height-reopenBar,1.0f)):0;
         if(inspector){ImGui::BeginChild("inspector",{0,inspectorHeight},ImGuiChildFlags_AlwaysUseWindowPadding);Inspector();ImGui::EndChild();}
-        ImGui::BeginDisabled(Checking());
+        ImGui::BeginDisabled(Checking()&&(!visible||target_==Target::Effect));
         if(visible){if(inspector)ImGui::Spacing();Chat(std::max(height-inspectorHeight-(inspector?style.ItemSpacing.y:0),1.0f));}
         else if(ImGui::Button(target_==Target::Effect?T("VFX AI 열기###ShowChat","Open VFX AI###ShowChat"):
-            T("동작 요청 열기###ShowChat","Motion assistant###ShowChat"),{ImGui::GetContentRegionAvail().x,0}))chat=true;
+            showCurves_?T("동작 곡선 열기###ShowChat","Motion curves###ShowChat"):T("동작 요청 열기###ShowChat","Motion assistant###ShowChat"),
+                 {ImGui::GetContentRegionAvail().x,0}))chat=true;
         ImGui::EndDisabled();ImGui::EndDisabled();
         ImGui::TableSetColumnIndex(1);
         const float maxTimeline=std::max(height-ImGui::GetFrameHeight()*2-style.ItemSpacing.y,1.0f);
@@ -392,7 +417,8 @@ void EditorApp::Frame(float deltaTime) {
     const float fpsWidth=settings_.showFps?ImGui::CalcTextSize(fps).x+style.ItemSpacing.x:0;
     const char* helpLabel=T("도우미###HelpBotButton","Helper###HelpBotButton");
     const float helpWidth=ImGui::CalcTextSize(helpLabel,nullptr,true).x+style.FramePadding.x*2+style.ItemSpacing.x;
-    ImGui::BeginChild("status",{std::max(ImGui::GetContentRegionAvail().x-fpsWidth-helpWidth,1.0f),ImGui::GetTextLineHeight()},0,ImGuiWindowFlags_NoScrollbar);
+    const float mcpWidth=mcp_.Enabled()?ImGui::CalcTextSize("MCP ON").x+style.FramePadding.x*2+style.ItemSpacing.x:0.f;
+    ImGui::BeginChild("status",{std::max(ImGui::GetContentRegionAvail().x-fpsWidth-helpWidth-mcpWidth,1.0f),ImGui::GetTextLineHeight()},0,ImGuiWindowFlags_NoScrollbar);
     const char* ready=T("준비됨","Ready");
     const char* message=review_.active&&!error_?
         T("Space  재생 / 정지      ← →  한 프레임      F  전체 보기      Esc  편집으로",
@@ -400,13 +426,19 @@ void EditorApp::Frame(float deltaTime) {
         status_.empty()?ready:status_.c_str();
     ImGui::TextColored(error_?UI::Warning:UI::Quiet,"%s%s",dirty_?T("저장 안 됨  ·  ","Unsaved  ·  "):"",message);
     if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",message);ImGui::EndChild();
+    if(mcp_.Enabled()){
+        ImGui::SameLine();ImGui::PushStyleColor(ImGuiCol_Text,UI::Mint);
+        if(ImGui::SmallButton("MCP ON"))OpenConnections(true);
+        ImGui::PopStyleColor();
+        UI::Tip(T("MCP 권한 관리","Manage local agent access"));
+    }
     if(settings_.showFps){ImGui::SameLine();ImGui::TextDisabled("%s",fps);}
     ImGui::SameLine();
     if(helpBot_.show)ImGui::PushStyleColor(ImGuiCol_Button,ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if(ImGui::SmallButton(helpLabel))ToggleHelpBot();
     if(helpBot_.show)ImGui::PopStyleColor();
     if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort))ImGui::SetTooltip("%s",T("LunaFlow 사용법을 묻는 도우미 (Shift+F1)","Ask how to use LunaFlow (Shift+F1)"));
-    ImGui::BeginDisabled(mocap_.active);Settings();ShortcutHelp();FbxTools();ImGui::EndDisabled();PendingChanges();
+    ImGui::BeginDisabled(mocap_.active);Settings();Connections();UnityGuide();ReviewEdit();ShortcutHelp();FbxTools();ImGui::EndDisabled();PendingChanges();
     // Arrow keys belong to ImGui navigation only while a widget shows the nav cursor.
     const auto& g=*ImGui::GetCurrentContext();keyboardNav_=g.NavCursorVisible&&g.NavId!=0;
     ImGui::End();

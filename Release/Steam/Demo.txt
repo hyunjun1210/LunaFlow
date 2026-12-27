@@ -1,0 +1,13 @@
+LunaFlow Demo
+
+ENGLISH
+
+Try the character editor with your own FBX, GLB, glTF or OBJ file. Check the rig, pose a hand, scrub a motion and preview it without controls. Test the included Unity 6 importer with the original Courier robot. No account or model service is required.
+
+The demo lets you test edits in memory. Closing the scene discards them. Saving projects, exporting files and sending your own edited animation to Unity require the full edition. Unity 6 is a separate installation. The direct importer uses Generic rigs.
+
+한국어
+
+직접 만든 FBX, GLB, glTF 또는 OBJ 파일로 리깅을 확인하고 손의 위치를 바꿔 보세요. 동작을 원하는 시점에서 확인하고 화면 조작 도구를 숨긴 채 재생할 수 있습니다. 기본 로봇 쿠리어를 Unity 6에 복사해 가져오기와 재생도 시험할 수 있습니다. 계정이나 AI 연결 없이 시작할 수 있습니다.
+
+체험판은 편집한 장면을 닫으면 변경 내용이 사라집니다. 프로젝트 저장, 파일 내보내기, 직접 편집한 애니메이션을 Unity로 보내는 기능은 정식판에서 지원합니다. Unity 6는 별도로 설치해야 하며 전용 임포터는 Generic 리그를 사용합니다.

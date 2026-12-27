@@ -12,7 +12,7 @@ void EditorApp::AutoRigCharacter(){Try([&]{
     options.separateContacts=!ImGui::GetIO().KeyShift;
     options.removeCostumeReference=true;
     const auto report=AutoRig(next,object,options);
-    CancelCopilot();
+    CancelAssistant();
     for(const auto& warning:report.warnings)next.warnings.push_back("Auto rig: "+warning);
     CommitScene(std::move(next));
     if(report.fittedCostume&&!report.references.empty())renderer_.FitCamera(camera_);
@@ -38,7 +38,7 @@ void EditorApp::RepairCharacterSkin(){Try([&]{
         status_=T("이미 보정된 기본 캐릭터입니다.","This character already has the fitted weights.");
         return;
     }
-    CancelCopilot();
+    CancelAssistant();
     CommitScene(std::move(next));
     dirty_=true;SetTime(time_);
     status_=T("스킨 가중치를 보정했습니다. 뼈와 동작 키는 유지됩니다. Ctrl+Z로 취소할 수 있습니다.",
@@ -50,7 +50,7 @@ void EditorApp::AutoRigNotice(){
     if(!NeedsAutoRig(model_,object)){
         if(!Checking()&&!projectPath_.empty()&&HasStrayCostumeWeights(model_,object)){
             ImGui::TextWrapped("%s",T("이전 리깅에서 팔과 몸통이 함께 늘어날 수 있습니다.","This older skin may stretch the torso when the arms move."));
-            ImGui::BeginDisabled(copilotActive_);
+            ImGui::BeginDisabled(assistantActive_);
             if(ImGui::Button(T("스킨 보정###RepairSkin","Refit skin###RepairSkin"),{-1,0}))RepairCharacterSkin();
             if(ImGui::IsItemHovered())ImGui::SetTooltip("%s",T("기존 동작과 뼈는 유지합니다. Ctrl+Z로 취소할 수 있습니다.",
                 "Keep the current skeleton and animations. Press Ctrl+Z to undo."));
@@ -82,7 +82,7 @@ void EditorApp::ProcessFile(){Try([&]{
     std::filesystem::path path;
     path.swap(queuedFile_);
     if(closeRequested_||pendingSceneChange_||showFbxImport_||showRetarget_||
-       mocap_.active||copilotActive_||draggingBone_||gizmoWasUsing_||
+       mocap_.active||assistantActive_||draggingBone_||gizmoWasUsing_||
        ImGui::IsPopupOpen(nullptr,ImGuiPopupFlags_AnyPopup)){
         error_=true;status_=T("진행 중인 작업을 마친 후 파일을 놓으세요.","Finish the current operation before dropping a file.");
         return;
@@ -165,7 +165,7 @@ void EditorApp::FbxTools(){
             if(ImGui::Button(T("보정하여 새 동작 추가###AdaptFbx","Adapt and add a new motion###AdaptFbx"),{-1,0})){
                 Try([&]{
                     auto result=AdaptMotion(motionSource_->skeleton,motionSource_->clips.at(static_cast<size_t>(sourceMotion_)),model_.skeleton,proportionSettings_);
-                    CancelCopilot();UndoState state;state.clip=selectedClip_;state.scene=std::make_shared<ModelAsset>(model_);PushUndo(std::move(state));
+                    CancelAssistant();UndoState state;state.clip=selectedClip_;state.scene=std::make_shared<ModelAsset>(model_);PushUndo(std::move(state));
                     model_.clips.push_back(std::move(result.clip));proportionReport_=std::move(result.report);hasProportionReport_=true;
                     selectedClip_=static_cast<int>(model_.clips.size()-1);SelectTarget(Target::Joint);SetTime(0);playing_=true;bindPose_=false;loop_=Clip().loop;dirty_=true;nameClip_=-1;editClip_=-1;
                     proportionReportClipId_=Clip().id;proportionReportRevision_=Clip().revision;

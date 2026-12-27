@@ -9,7 +9,10 @@
 
 namespace LunaFlow {
 void EditorApp::ExportActions(){
-    if(ImGui::MenuItem(T("Unity 패키지 (모델 + 동작 + VFX)...","Unity package (model + motions + VFX)...")))ExportUnity();
+    if(ImGui::MenuItem(T("Unity 6로 보내기…","Send to Unity 6…")))showUnityGuide_=true;
+    if(demo_){ImGui::Separator();ImGui::TextDisabled("%s",T("체험판은 원본 샘플만 제공","Demo includes the original sample only"));return;}
+    if(ImGui::MenuItem(T("Unity FBX 묶음 (모델 + 동작 + VFX)...","Unity FBX bundle (model + motions + VFX)...")))ExportUnity();
+    ImGui::Separator();
     if(ImGui::MenuItem(T("캐릭터 + 모든 동작 FBX...","Character + all motions FBX...")))ExportCharacter();
     char label[96];std::snprintf(label,sizeof(label),T("최종 자세 (%d FPS)...","Final poses (%d FPS)..."),settings_.bakeFps);
     if(ImGui::MenuItem(label))ExportBake();
@@ -33,24 +36,25 @@ void EditorApp::MenuBar() {
     DrawLunaFlowLogo(ImGui::GetWindowDrawList(),{origin.x,origin.y+(h-UiScale(22))*.5f},UiScale(22));
     ImGui::Dummy({UiScale(22),h});ImGui::SameLine(0,UiScale(6));
     ImGui::PushFont(UiFonts::semibold,17);ImGui::AlignTextToFramePadding();ImGui::TextUnformatted("LunaFlow");ImGui::PopFont();
+    if(demo_){ImGui::SameLine(0,UiScale(5));ImGui::TextColored(UI::Gold,"%s",T("체험판","DEMO"));}
     ImGui::SameLine(0,UiScale(14));
     if(ImGui::BeginMenu(T("파일","File"))){
         if(ImGui::MenuItem(T("모델 가져오기...","Import model...")))showFbxImport_=true;
         ImGui::Separator();
         if(ImGui::BeginMenu(T("새 장면","New scene"))){
             if(ImGui::MenuItem(T("빈 장면","Empty scene")))RequestSceneChange([this]{UseModel(MakeEmptyScene());});
-            if(ImGui::MenuItem(T("기본 캐릭터","Default character")))RequestSceneChange([this]{LoadDefaultCharacter();});
-            if(ImGui::MenuItem(T("리깅 예제 캐릭터","Rigged sample character")))RequestSceneChange([this]{UseModel(MakeDemoScene());});
+            if(ImGui::MenuItem(T("쿠리어 · 기본 캐릭터","Courier · Default character")))RequestSceneChange([this]{LoadDefaultCharacter();});
+            if(ImGui::MenuItem(T("블록 캐릭터","Block mannequin")))RequestSceneChange([this]{UseModel(MakeDemoScene());});
             ImGui::EndMenu();
         }
         if(ImGui::MenuItem(T("프로젝트 열기...","Open project..."),"Ctrl+O"))OpenProject();
-        if(ImGui::MenuItem(T("프로젝트 저장","Save project"),"Ctrl+S"))SaveCurrentProject();
-        if(ImGui::MenuItem(T("다른 이름으로 저장...","Save project as..."),"Ctrl+Shift+S"))SaveCurrentProject(true);
+        if(ImGui::MenuItem(T("프로젝트 저장","Save project"),"Ctrl+S",false,!demo_))SaveCurrentProject();
+        if(ImGui::MenuItem(T("다른 이름으로 저장...","Save project as..."),"Ctrl+Shift+S",false,!demo_))SaveCurrentProject(true);
         ImGui::Separator();
         if(ImGui::MenuItem(T("캐릭터 불러오기...","Open character...")))OpenCharacter();
         ImGui::Separator();
         if(ImGui::MenuItem(T("동작 가져오기...","Import motion...")))ImportMotion();
-        if(ImGui::MenuItem(T("현재 동작 저장...","Save current motion...")))SaveMotion();
+        if(ImGui::MenuItem(T("현재 동작 저장...","Save current motion..."),nullptr,false,!demo_))SaveMotion();
         if(ImGui::BeginMenu(T("내보내기","Export"))){
             ExportActions();
             ImGui::EndMenu();
@@ -94,8 +98,14 @@ void EditorApp::MenuBar() {
         ImGui::MenuItem(T("스튜디오 색상","Studio colors"),nullptr,&options_.studio,renderer_.HasStudioColors());
         ImGui::MenuItem(T("스킨 가중치","Skin weights"),nullptr,&options_.weights,target_==Target::Joint);
         ImGui::Separator();ImGui::MenuItem(T("속성 패널","Inspector"),nullptr,&showInspector_);
-        ImGui::MenuItem(T("AI 대화 패널","AI conversation"),nullptr,&ChatVisible());
-        if(ImGui::MenuItem(T("웹캠 모션캡처...","Webcam motion capture..."),nullptr,mocap_.show)) {
+        if(target_!=Target::Effect&&ImGui::MenuItem(T("동작 곡선","Motion curves"),nullptr,ChatVisible()&&showCurves_)){
+            ChatVisible()=!ChatVisible()||!showCurves_;showCurves_=true;
+        }
+        if(ImGui::MenuItem(T("도우미 패널","Assistant"),nullptr,ChatVisible()&&(!showCurves_||target_==Target::Effect))){
+            ChatVisible()=!ChatVisible()||(showCurves_&&target_!=Target::Effect);
+            if(target_!=Target::Effect)showCurves_=false;
+        }
+        if(hasMocap_&&ImGui::MenuItem(T("웹캠 모션캡처...","Webcam motion capture..."),nullptr,mocap_.show)) {
             if(mocap_.show&&!mocap_.active)mocap_.show=false;
             else OpenMocap();
         }
@@ -117,7 +127,7 @@ void EditorApp::MenuBar() {
         if(ImGui::MenuItem(T("직교 투영","Orthographic"),"Numpad 5",CameraGoal().orthographic))ToggleOrthographic();
         ImGui::EndMenu();
     }
-    if(ImGui::BeginMenu(T("설정","Settings"))){if(ImGui::MenuItem(T("환경 설정...","Preferences...")))showSettings_=true;ImGui::EndMenu();}
+    if(ImGui::BeginMenu(T("설정","Settings"))){if(ImGui::MenuItem(T("환경 설정...","Preferences...")))showSettings_=true;if(ImGui::MenuItem(T("AI 연결…","AI connections…")))OpenConnections();ImGui::EndMenu();}
     if(ImGui::BeginMenu(T("도움말","Help"))){
         if(ImGui::MenuItem(T("LunaFlow 도우미","LunaFlow helper"),"Shift+F1",helpBot_.show))ToggleHelpBot();
         if(ImGui::MenuItem(T("단축키 보기","Keyboard shortcuts"),"F1"))showShortcuts_=true;
@@ -127,7 +137,7 @@ void EditorApp::MenuBar() {
                                             projectPath_.filename();
     const auto title=filename.u8string();
     if(window_){
-        const auto caption=(dirty_?L"* ":L"")+filename.wstring()+L"  -  LunaFlow";
+        const auto caption=(dirty_?L"* ":L"")+filename.wstring()+(demo_?L"  -  LunaFlow Demo":L"  -  LunaFlow");
         if(caption!=windowTitle_){
             SetWindowTextW(window_,caption.c_str());
             windowTitle_=caption;
@@ -209,7 +219,9 @@ void EditorApp::ViewBar() {
         ImGui::EndDisabled();ImGui::SameLine();ImGui::BeginDisabled(Checking());
         if(IconButton("##review-fx",Icon::Layers,T("효과 표시","Show effects"),review_.effects&&!Checking()))review_.effects=!review_.effects;
         ImGui::EndDisabled();ImGui::SameLine();
-        if(IconButton("##review-save",Icon::Export,T("표시된 프레임을 PNG로 저장","Save this frame to PNG"),false,
+        if(demo_){
+            if(IconButton("##review-sample",Icon::Export,T("Unity 샘플 복사","Copy the Unity sample"),false,label?"Unity 6":nullptr,fileWidth,Button::Surface))showUnityGuide_=true;
+        }else if(IconButton("##review-save",Icon::Export,T("표시된 프레임을 PNG로 저장","Save this frame to PNG"),false,
                       label?T("이미지 저장","Save PNG"):nullptr,fileWidth,Button::Surface))ExportImage();
         return;
     }
@@ -221,9 +233,13 @@ void EditorApp::ViewBar() {
     ImGui::EndDisabled();ImGui::SameLine(0,gap+UiScale(9));
     if(IconButton("##open-fbx",Icon::Import,T("모델 가져오기  ·  FBX, glTF, GLB, OBJ 파일을 끌어놓을 수도 있습니다.","Import model  ·  You can also drop an FBX, glTF, GLB or OBJ file."),false,label?T("모델 가져오기","Import model"):nullptr,fileWidth,Button::Surface))showFbxImport_=true;
     ImGui::SameLine();
-    if(IconButton("##save",Icon::Save,T("프로젝트 저장  Ctrl+S","Save project  Ctrl+S"),false,label?T("저장","Save"):nullptr,saveWidth,Button::Surface))SaveCurrentProject();
+    if(demo_){
+        if(IconButton("##limit",Icon::Eye,T("체험판에서는 저장과 내보내기가 제한됩니다.","Demo mode · Saving and export require the full version."),false,label?T("체험판","Demo"):nullptr,saveWidth,Button::Plain))DemoLimit();
+    }else if(IconButton("##save",Icon::Save,T("프로젝트 저장  Ctrl+S","Save project  Ctrl+S"),false,label?T("저장","Save"):nullptr,saveWidth,Button::Surface))SaveCurrentProject();
     ImGui::SameLine();
-    if(IconButton("##export",Icon::Export,T("내보내기","Export"),false,label?T("내보내기","Export"):nullptr,fileWidth,Button::Accent))ImGui::OpenPopup("export-actions");
+    if(demo_){
+        if(IconButton("##export-demo",Icon::Export,T("Unity 샘플 가져오기","Try the Unity sample"),false,label?"Unity 6":nullptr,fileWidth,Button::Accent))showUnityGuide_=true;
+    }else if(IconButton("##export",Icon::Export,T("내보내기","Export"),false,label?T("내보내기","Export"):nullptr,fileWidth,Button::Accent))ImGui::OpenPopup("export-actions");
     if(ImGui::BeginPopup("export-actions")){ExportActions();ImGui::EndPopup();}
     ImGui::EndDisabled();
 }
@@ -290,10 +306,11 @@ void EditorApp::ChatMessages(const std::vector<Message>& list,const char* assist
 }
 void EditorApp::SendPrompt() {
     std::string text=prompt_;if(text.find_first_not_of(" \t\r\n")==std::string::npos)return;
-    if(SendCopilot(text))prompt_[0]=0;
+    if(SendAssistant(text))prompt_[0]=0;
 }
 void EditorApp::Chat(float height) {
     if(target_==Target::Effect){VfxAgentChat(height);return;}
+    if(showCurves_||Checking()){Curves(height);return;}
     using namespace UI;
     ImGui::BeginChild("ai-chat",{0,height},ImGuiChildFlags_AlwaysUseWindowPadding,
                       ImGuiWindowFlags_NoScrollbar|ImGuiWindowFlags_NoScrollWithMouse);
@@ -302,9 +319,12 @@ void EditorApp::Chat(float height) {
     const auto& style=ImGui::GetStyle();
     const bool compact=height<UiScale(275);
     ImGui::AlignTextToFramePadding();
-    Heading(T("동작 요청","Motion assistant"));
-    if(w>UiScale(245)){ImGui::SameLine(0,UiScale(10));Caption("Copilot Studio");}
-    ImGui::SameLine(right-h);
+    Heading(w>=UiScale(244)?T("동작 요청","Motion assistant"):T("요청","Ask"));
+    ImGui::SameLine(std::max(ImGui::GetCursorPosX(),right-h*3-style.ItemSpacing.x*2));
+    if(IconButton("##show-curves",Icon::Curve,T("동작 곡선","Motion curves")))showCurves_=true;
+    ImGui::SameLine();
+    if(IconButton("##connections",Icon::Tuning,T("AI 연결 · API 키 또는 MCP","AI connections · API key or MCP")))OpenConnections();
+    ImGui::SameLine();
     if(IconButton("##hide-chat",Icon::Down,T("요청 패널 숨기기","Hide assistant")))ChatVisible()=false;
     ImGui::Separator();
     const float remaining=ImGui::GetContentRegionAvail().y;
@@ -313,7 +333,7 @@ void EditorApp::Chat(float height) {
     const float listHeight=std::max(remaining-footer,1.0f);
     bool focus=false;
     ImGui::BeginChild("conversation",{0,listHeight});
-    if(messages_.empty()&&!copilotActive_){
+    if(messages_.empty()&&!assistantActive_){
         if(!compact){
             ImGui::Spacing();
             const float width=ImGui::GetContentRegionAvail().x;
@@ -342,8 +362,8 @@ void EditorApp::Chat(float height) {
                 T("몸이 천천히 호흡하는 차분한 대기 동작을 만들어 줘.","Create a relaxed idle animation with gentle breathing."));
     }
     ChatMessages(messages_,"LunaFlow");
-    if(!copilotVfx_)CopilotProgress();
-    else if(copilotActive_)ImGui::TextWrapped("%s",T("VFX 작업을 마치거나 중지한 뒤 요청할 수 있습니다.","Finish or stop the current VFX task to send a request."));
+    if(!assistantVfx_)AssistantProgress();
+    else if(assistantActive_)ImGui::TextWrapped("%s",T("VFX 작업을 마치거나 중지한 뒤 요청할 수 있습니다.","Finish or stop the current VFX task to send a request."));
     if(chatScroll_){ImGui::SetScrollHereY(1);chatScroll_=false;}
     ImGui::EndChild();
     const auto start=ImGui::GetCursorScreenPos();
@@ -351,14 +371,38 @@ void EditorApp::Chat(float height) {
     const bool submit=ImGui::InputTextMultiline("##prompt",prompt_,sizeof(prompt_),{-1,inputHeight},ImGuiInputTextFlags_EnterReturnsTrue);
     if(!prompt_[0]&&!ImGui::IsItemActive()){
         DrawLabel(ImGui::GetWindowDrawList(),{start.x+style.FramePadding.x,start.y},{start.x+w-style.FramePadding.x,start.y+h},
-                  T("바꿀 동작과 길이를 입력하세요","Describe the motion and duration"),ImGui::GetColorU32(Quiet));
+                  ModelReady()?T("바꿀 동작과 길이를 입력하세요","Describe the motion and duration"):mcp_.Enabled()?T("외부 에이전트 요청 작성","Draft a prompt to copy"):T("요청을 작성하고 모델 연결","Draft a request, then connect"),ImGui::GetColorU32(Quiet));
     }
     const float action=UiScale(91);
-    if(w>=UiScale(194)){ImGui::AlignTextToFramePadding();Caption("Ctrl + Enter");ImGui::SameLine(right-action);}
+    if(!ModelReady()&&!assistantActive_){
+        const bool connected=mcp_.Enabled();
+        const auto buttonWidth=std::max(1.f,(w-style.ItemSpacing.x)*.5f);
+        if(IconButton("##api-setup",Icon::Key,T("직접 키를 입력하거나 로컬 모델 선택","Use your own API key or a local model"),false,
+              w>UiScale(194)?T("모델 연결","Connect"):nullptr,buttonWidth,connected?Button::Surface:Button::Accent))OpenConnections();
+        ImGui::SameLine();
+        if(connected){
+            const bool valid=std::strspn(prompt_," \t\r\n")!=std::strlen(prompt_);
+            ImGui::BeginDisabled(!valid);
+            if(IconButton("##copy-request",Icon::Copy,T("외부 에이전트에 붙여넣을 요청 복사","Copy this prompt to your external assistant"),false,
+                w>UiScale(194)?T("요청 복사","Copy"):nullptr,buttonWidth,Button::Accent)||(valid&&submit)){
+                ImGui::SetClipboardText(prompt_);status_=T("외부 에이전트에 붙여넣으세요.","Paste this request into your MCP client.");
+            }
+            ImGui::EndDisabled();
+        }else if(IconButton("##mcp-setup",Icon::Layers,T("외부 에이전트 연결","Connect an external assistant"),false,
+                    w>UiScale(194)?"MCP":nullptr,buttonWidth,Button::Surface))OpenConnections(true);
+        if(!connected&&submit)OpenConnections();
+        ImGui::EndChild();return;
+    }
+    if(w>=UiScale(194)){
+        const auto provider=Provider(connection_.provider).name;
+        if(ImGui::SmallButton(provider))OpenConnections();
+        Tip(T("모델 변경 · Ctrl+Enter로 보내기","Change model · Ctrl+Enter to send"));
+        ImGui::SameLine(right-action);
+    }
     else ImGui::SetCursorPosX(std::max(0.f,right-action));
-    if(copilotActive_){
+    if(assistantActive_){
         if(IconButton("##stop",Icon::Close,T("작업 중지","Stop request"),false,T("중지","Stop"),action,Button::Surface)){
-            CancelCopilot();status_=T("요청을 중지했습니다. 적용된 변경은 Ctrl+Z로 되돌릴 수 있습니다.","Request stopped. Press Ctrl+Z to undo edits.");
+            CancelAssistant();status_=T("요청을 중지했습니다. 적용된 변경은 Ctrl+Z로 되돌릴 수 있습니다.","Request stopped. Press Ctrl+Z to undo edits.");
         }
     }else{
         const bool valid=std::strspn(prompt_," \t\r\n")!=std::strlen(prompt_);

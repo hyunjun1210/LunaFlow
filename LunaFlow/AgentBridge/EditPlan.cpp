@@ -325,6 +325,7 @@ void PatchEffect(EffectData& e,const Json& args){
     }
 }
 }
+const Json& EditOperations(){return Operations;}
 std::string EditStateFingerprint(const ModelAsset& m){
     Json state={{"rig",RigFingerprint(m.skeleton)},{"clips",Json::array()},{"effects",Effects(m)}};
     for(const auto& c:m.clips){auto encoded=EncodeClip(m.skeleton,c);encoded.erase("bones");state["clips"].push_back(std::move(encoded));}

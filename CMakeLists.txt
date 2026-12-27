@@ -1,10 +1,13 @@
 cmake_minimum_required(VERSION 3.24)
-project(LunaFlow VERSION 0.1.0 LANGUAGES C CXX)
+project(LunaFlow VERSION 0.2.0 LANGUAGES C CXX)
 if(NOT WIN32)
   message(FATAL_ERROR "LunaFlow requires Windows and DirectX 11.")
 endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Ship self-contained Windows binaries, including the stdio assistant.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
 include(FetchContent)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(ASSIMP_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -35,15 +38,18 @@ add_library(lunaflow_core
   LunaFlow/Core/RigChecks.cpp LunaFlow/Core/RigFit.h
   LunaFlow/Core/Particles.cpp LunaFlow/Core/Particles.h
   LunaFlow/Core/Animation.cpp LunaFlow/Core/SceneImporter.cpp LunaFlow/Core/ClipIO.cpp
+  LunaFlow/Core/Courier.cpp LunaFlow/Core/UnityInstall.cpp
   LunaFlow/Core/DemoScene.cpp LunaFlow/Core/Scene.h LunaFlow/Core/Primitives.cpp LunaFlow/Core/Primitives.h
   LunaFlow/Rendering/ViewportInteraction.cpp LunaFlow/Rendering/ViewportInteraction.h
   LunaFlow/App/EditorSettings.cpp LunaFlow/App/EditorSettings.h LunaFlow/Core/EditorCommands.cpp LunaFlow/Core/EditorCommands.h
   LunaFlow/Core/ProjectIO.cpp LunaFlow/Core/ProjectIO.h LunaFlow/Core/Serialization.h
   LunaFlow/Core/SceneExporter.cpp LunaFlow/Core/SceneExporter.h LunaFlow/Core/SceneAssembly.cpp LunaFlow/Core/SceneAssembly.h
   LunaFlow/Core/UnityPackage.cpp LunaFlow/Core/UnityPackage.h LunaFlow/AgentBridge/AgentSession.cpp LunaFlow/AgentBridge/AgentSession.h
-  LunaFlow/AgentBridge/EditPlan.cpp LunaFlow/AgentBridge/EditPlan.h LunaFlow/AgentBridge/CopilotProcess.cpp LunaFlow/AgentBridge/CopilotProcess.h)
+  LunaFlow/AgentBridge/EditPlan.cpp LunaFlow/AgentBridge/EditPlan.h LunaFlow/AgentBridge/AgentProcess.cpp LunaFlow/AgentBridge/AgentProcess.h
+  LunaFlow/AgentBridge/AgentConfig.cpp LunaFlow/AgentBridge/SceneRequest.cpp
+  LunaFlow/AgentBridge/McpPipe.cpp LunaFlow/AgentBridge/AgentConfig.h LunaFlow/AgentBridge/McpPipe.h)
 target_include_directories(lunaflow_core PUBLIC LunaFlow)
-target_link_libraries(lunaflow_core PUBLIC assimp::assimp nlohmann_json::nlohmann_json windowscodecs ole32)
+target_link_libraries(lunaflow_core PUBLIC assimp::assimp nlohmann_json::nlohmann_json windowscodecs ole32 advapi32)
 target_compile_definitions(lunaflow_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
 
 add_library(lunaflow_render LunaFlow/Rendering/RendererDX11.cpp LunaFlow/Rendering/RendererDX11.h LunaFlow/Rendering/Shaders/Skinned.hlsl)
@@ -61,41 +67,65 @@ target_link_libraries(lunaflow_gizmo PUBLIC lunaflow_imgui)
 
 add_library(lunaflow_editor LunaFlow/App/EditorApp.cpp LunaFlow/App/EditorApp.h
   LunaFlow/App/EditorMenus.cpp LunaFlow/App/EditorPanels.cpp LunaFlow/App/EditorViewport.cpp LunaFlow/App/EditorScene.cpp
-  LunaFlow/App/EditorParticles.cpp LunaFlow/App/EditorCopilot.cpp LunaFlow/App/EditorFbx.cpp LunaFlow/App/EditorShortcuts.cpp
+  LunaFlow/App/EditorParticles.cpp LunaFlow/App/EditorAssistant.cpp LunaFlow/App/EditorConnections.cpp LunaFlow/App/EditorUnity.cpp LunaFlow/App/EditorMcp.cpp LunaFlow/App/EditorFbx.cpp LunaFlow/App/EditorShortcuts.cpp
   LunaFlow/App/UiTheme.cpp LunaFlow/App/UiTheme.h LunaFlow/App/UiFonts.h
   LunaFlow/App/UiKit.cpp LunaFlow/App/UiKit.h LunaFlow/App/EditorRig.cpp
-  LunaFlow/App/EditorTimeline.cpp LunaFlow/App/EditorReview.cpp third_party/lucide/Strokes.inl)
+  LunaFlow/App/EditorTimeline.cpp LunaFlow/App/EditorCurves.cpp LunaFlow/App/EditorReview.cpp third_party/lucide/Strokes.inl)
 target_link_libraries(lunaflow_editor PUBLIC lunaflow_render lunaflow_imgui lunaflow_gizmo comdlg32 shell32)
 add_executable(LunaFlow WIN32 LunaFlow/App/main.cpp LunaFlow/App/LunaFlow.rc LunaFlow/App/Resource.h LunaFlow/README.ko.md LunaFlow/THIRD_PARTY_NOTICES.md LunaFlow/Assets/TeamC_MotionExample.json)
 target_link_libraries(LunaFlow PRIVATE lunaflow_editor)
 set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT LunaFlow)
-target_compile_definitions(LunaFlow PRIVATE LUNAFLOW_SHADER_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Rendering/Shaders")
+add_executable(LunaFlowDemo WIN32 LunaFlow/App/main.cpp LunaFlow/App/LunaFlow.rc LunaFlow/App/Resource.h)
+target_compile_definitions(LunaFlowDemo PRIVATE LUNAFLOW_DEMO=1)
+target_link_libraries(LunaFlowDemo PRIVATE lunaflow_editor)
 add_custom_target(LunaFlowAssets ALL
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Rendering/Shaders" "$<TARGET_FILE_DIR:LunaFlow>/Shaders"
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:LunaFlow>/licenses"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/unity_tools" "$<TARGET_FILE_DIR:LunaFlow>/Unity"
   COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Assets/Fonts" "$<TARGET_FILE_DIR:LunaFlow>/Fonts"
-  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Assets/Characters" "$<TARGET_FILE_DIR:LunaFlow>/Characters"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/Editor" "$<TARGET_FILE_DIR:LunaFlow>/LunaFlow-Unity/Editor"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/Runtime" "$<TARGET_FILE_DIR:LunaFlow>/LunaFlow-Unity/Runtime"
+  COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/Samples~" "$<TARGET_FILE_DIR:LunaFlow>/LunaFlow-Unity/Samples~"
+  COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/package.json" "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/README.md" "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/Editor.meta" "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/Runtime.meta" "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Unity/README.md.meta" "$<TARGET_FILE_DIR:LunaFlow>/LunaFlow-Unity"
   COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ImGuizmo/LICENSE" "$<TARGET_FILE_DIR:LunaFlow>/licenses/ImGuizmo.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${IMGUI_DIR}/LICENSE.txt" "$<TARGET_FILE_DIR:LunaFlow>/licenses/DearImGui.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${CMAKE_CURRENT_SOURCE_DIR}/third_party/lucide/LICENSE" "$<TARGET_FILE_DIR:LunaFlow>/licenses/Lucide.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${assimp_SOURCE_DIR}/LICENSE" "$<TARGET_FILE_DIR:LunaFlow>/licenses/Assimp.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${json_SOURCE_DIR}/LICENSE.MIT" "$<TARGET_FILE_DIR:LunaFlow>/licenses/JSON.txt"
   COMMAND ${CMAKE_COMMAND} -E copy "${assimp_SOURCE_DIR}/contrib/zlib/README" "$<TARGET_FILE_DIR:LunaFlow>/licenses/zlib.txt")
-add_dependencies(LunaFlow LunaFlowAssets)
-find_program(LUNAFLOW_DOTNET dotnet)
-if(LUNAFLOW_DOTNET)
-  add_custom_target(LunaFlowCopilot
-    COMMAND "${LUNAFLOW_DOTNET}" build "${CMAKE_CURRENT_SOURCE_DIR}/agent_service/copilot_client/CopilotConnection.csproj"
-      --configuration Release --verbosity quiet "-p:RestorePackagesPath=${CMAKE_CURRENT_SOURCE_DIR}/build/copilot-packages"
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" VERBATIM)
-  add_dependencies(LunaFlow LunaFlowCopilot)
-endif()
-
+# Native, sibling worker. No cloud SDKs, background service or .NET runtime.
+add_library(lunaflow_agent LunaFlow/AgentBridge/ModelApi.cpp LunaFlow/AgentBridge/McpProtocol.cpp)
+target_link_libraries(lunaflow_agent PUBLIC lunaflow_core winhttp)
+add_executable(LunaFlowAgent LunaFlow/AgentBridge/WorkerMain.cpp LunaFlow/App/LunaFlow.rc)
+target_compile_definitions(LunaFlowAgent PRIVATE LUNAFLOW_WORKER=1)
+target_link_libraries(LunaFlowAgent PRIVATE lunaflow_agent)
+add_dependencies(LunaFlow LunaFlowAssets LunaFlowAgent)
+add_dependencies(LunaFlowDemo LunaFlowAssets LunaFlowAgent)
 source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow" PREFIX LunaFlow FILES
   LunaFlow/App/main.cpp LunaFlow/App/EditorApp.cpp)
 
+add_executable(LunaFlowStudioCapture EXCLUDE_FROM_ALL Release/Media/StudioCapture.cpp)
+target_link_libraries(LunaFlowStudioCapture PRIVATE lunaflow_editor)
+if(MSVC)
+  target_compile_options(LunaFlowStudioCapture PRIVATE /utf-8 /W4 /permissive-)
+endif()
 enable_testing()
+add_executable(LunaFlowConnectionTests LunaFlow/Tests/ConnectionTests.cpp)
+target_link_libraries(LunaFlowConnectionTests PRIVATE lunaflow_editor lunaflow_agent)
+target_compile_definitions(LunaFlowConnectionTests PRIVATE LUNAFLOW_SOURCE_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow")
+add_dependencies(LunaFlowConnectionTests LunaFlowAgent)
+add_test(NAME LunaFlow.Connections COMMAND LunaFlowConnectionTests)
+set_tests_properties(LunaFlow.Connections PROPERTIES TIMEOUT 90 RESOURCE_LOCK LunaFlowMcp)
+add_executable(LunaFlowCourierTests LunaFlow/Tests/CourierTests.cpp)
+target_link_libraries(LunaFlowCourierTests PRIVATE lunaflow_render)
+target_compile_definitions(LunaFlowCourierTests PRIVATE LUNAFLOW_SOURCE_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow")
+add_custom_target(LunaFlowSamples ALL
+  COMMAND $<TARGET_FILE:LunaFlowCourierTests> --write "$<TARGET_FILE_DIR:LunaFlow>/LunaFlow-Unity"
+  DEPENDS LunaFlowCourierTests LunaFlowAssets VERBATIM)
+add_dependencies(LunaFlowStudioCapture LunaFlowSamples)
+add_dependencies(LunaFlow LunaFlowSamples)
+add_dependencies(LunaFlowDemo LunaFlowSamples)
+add_test(NAME LunaFlow.CourierAndUnity COMMAND LunaFlowCourierTests --test "$<TARGET_FILE_DIR:LunaFlow>/LunaFlow-Unity")
 add_executable(LunaFlowTests LunaFlow/Tests/CoreTests.cpp)
 target_link_libraries(LunaFlowTests PRIVATE lunaflow_render)
 target_compile_definitions(LunaFlowTests PRIVATE LUNAFLOW_SHADER_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Rendering/Shaders"
@@ -114,8 +144,11 @@ add_test(NAME LunaFlow.DefaultCharacter COMMAND LunaFlowAssetTests)
 add_executable(LunaFlowRigSamples EXCLUDE_FROM_ALL LunaFlow/Tests/RigSamples.cpp)
 target_link_libraries(LunaFlowRigSamples PRIVATE lunaflow_core)
 add_dependencies(LunaFlowRigSamples LunaFlowAssets)
+foreach(t LunaFlowRigSamples LunaFlowAssetTests)
+  target_compile_definitions(${t} PRIVATE LUNAFLOW_SOURCE_DIR=L"${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow")
+endforeach()
 if(MSVC)
-  foreach(t lunaflow_core lunaflow_render lunaflow_imgui lunaflow_editor LunaFlow LunaFlowTests LunaFlowUiTests LunaFlowAssetTests LunaFlowRigSamples)
+  foreach(t LunaFlowConnectionTests LunaFlowCourierTests LunaFlowDemo LunaFlowAgent lunaflow_agent lunaflow_core lunaflow_render lunaflow_imgui lunaflow_editor LunaFlow LunaFlowTests LunaFlowUiTests LunaFlowAssetTests LunaFlowRigSamples)
     target_compile_options(${t} PRIVATE /utf-8 /W4 /permissive-)
   endforeach()
 endif()
@@ -124,3 +157,8 @@ endif()
 include("${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-VFXAgent/VfxAgent.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-Mocap/Mocap.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow-HelpBot/HelpBot.cmake")
+if(Python3_Interpreter_FOUND)
+  add_test(NAME LunaFlow.Worker COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/LunaFlow/Tests/WorkerTests.py"
+    "$<TARGET_FILE:LunaFlowAgent>" "$<TARGET_FILE:LunaFlowConnectionTests>")
+  set_tests_properties(LunaFlow.Worker PROPERTIES TIMEOUT 90 RESOURCE_LOCK LunaFlowMcp)
+endif()

@@ -5,10 +5,12 @@
 #include "Core/HumanoidMap.h"
 #include "Core/LimbIK.h"
 #include "Core/MotionRetarget.h"
+#include "Core/ProjectIO.h"
 #include "Core/RigFit.h"
 #include "SkinChecks.h"
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <windows.h>
 
@@ -143,7 +145,32 @@ float CheckSleeves(const ModelAsset& model,const AutoRigReport& rig,const std::v
     return stretch;
 }
 
-void Check(const fs::path& path,const ModelAsset& target,Results& stats){
+// Optional local test output only. Keep private character data out of the repository,
+// the shipping importer and customer projects. Compare the exact same poses in Unity.
+void WriteUnityCase(ModelAsset model,const fs::path& root,int number){
+    const auto name="Case-"+std::to_string(number);
+    model.clips.clear();model.effects.clear();
+    auto add=[&](RigCheck check,const char* id){
+        auto clip=RigCheckClip(model,0,check,id);clip.id=id;clip.loop=false;
+        model.clips.push_back(std::move(clip));
+    };
+    add(RigCheck::Arms,"arms");add(RigCheck::Legs,"legs");
+    add(RigCheck::Torso,"torso");add(RigCheck::Wave,"wave");
+    ProjectData project;project.model=std::move(model);
+    project.selectedClipId="arms";project.selectedBonePath=project.model.skeleton.bones.front().path;
+    SaveProject(root/"Assets"/"RigCases"/(name+".lunaflow"),project);
+    std::ofstream reference(root/"RigReference"/(name+".bin"),std::ios::binary);
+    reference.exceptions(std::ios::badbit|std::ios::failbit);
+    static_assert(sizeof(XMFLOAT3)==12);
+    for(const auto& clip:project.model.clips)for(int i=0;i<=16;++i){
+        const auto pose=EvaluatePose(project.model.skeleton,&clip,clip.duration*i/16.);
+        const auto positions=Skinned(project.model,pose);
+        reference.write(reinterpret_cast<const char*>(positions.data()),
+                        static_cast<std::streamsize>(positions.size()*sizeof(XMFLOAT3)));
+    }
+    reference.close();
+}
+void Check(const fs::path& path,const ModelAsset& target,Results& stats,const fs::path& unity){
     auto model=ImportScene(path);
     const auto rest=Skinned(model,EvaluatePose(model.skeleton,nullptr,0));
     if(!NeedsAutoRig(model)){
@@ -173,6 +200,7 @@ void Check(const fs::path& path,const ModelAsset& target,Results& stats){
     for(size_t i=0;i<rest.size();++i)Require(Distance(rest[i],fitted[i])<.00002f,"Bind drift");
     Exercise(model,stats);
     const float stretch=CheckSleeves(model,rig,fitted);
+    if(!unity.empty())WriteUnityCase(std::move(model),unity,stats.files);
     std::cout<<"stretch="<<stretch<<" contacts="<<rig.separatedContacts<<" notes="<<rig.warnings.size()<<" ";
     Require(stretch<4.f,"Excessive edge stretch during an arm lift");
     std::cout<<"PASS\n";
@@ -181,14 +209,25 @@ void Check(const fs::path& path,const ModelAsset& target,Results& stats){
 
 int wmain(int argc,wchar_t** argv){
     try{
-        Require(argc>1,"Usage: LunaFlowRigSamples <directory with FBX or GLB samples> ...");
-        wchar_t executable[32768]{};
-        Require(GetModuleFileNameW(nullptr,executable,32768)>0,"Cannot locate sample character");
-        auto target=ImportScene(fs::path(executable).parent_path()/"Characters"/"DefaultCharacter.fbx");
+        Require(argc>1,"Usage: LunaFlowRigSamples [--unity-fixtures <test project>] <FBX or GLB directory> ...");
+        fs::path unity;
+        int first=1;
+        if(std::wstring(argv[1])==L"--unity-fixtures"){
+            Require(argc>3,"Specify a test project and at least one input folder.");
+            unity=fs::canonical(argv[2]);first=3;
+            Require(fs::is_regular_file(unity/".lunaflow-test-project")&&fs::is_directory(unity/"Assets"),
+                    "Unity comparison requires a marked disposable project.");
+            Require(!fs::exists(unity/"RigReference")&&!fs::exists(unity/"Assets"/"RigCases"),
+                    "Use a fresh test project so no fixtures get overwritten.");
+            Require(fs::create_directory(unity/"RigReference")&&fs::create_directory(unity/"Assets"/"RigCases"),
+                    "Could not create test output folders.");
+        }
+        auto target=ImportScene(fs::path(LUNAFLOW_SOURCE_DIR)/"Assets"/"Characters"/"DefaultCharacter.fbx");
         RemoveReferenceImagePlanes(target);
         AutoRig(target);
         Results stats;
-        for(int arg=1;arg<argc;++arg){
+        if(!unity.empty())WriteUnityCase(target,unity,0);
+        for(int arg=first;arg<argc;++arg){
             int count=0;
             for(const auto& item:fs::recursive_directory_iterator(argv[arg])){
                 const auto& path=item.path();
@@ -197,7 +236,7 @@ int wmain(int argc,wchar_t** argv){
                 ++stats.files;
                 ++count;
                 std::cout<<path.filename().u8string()<<" ";
-                try{Check(path,target,stats);}
+                try{Check(path,target,stats,unity);}
                 catch(const std::exception& e){++stats.failures;std::cout<<"FAIL "<<e.what()<<"\n";}
             }
             Require(count>0,"No FBX / GLB fixtures in the specified directory");

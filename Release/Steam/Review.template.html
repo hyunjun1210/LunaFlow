@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; media-src 'self' file:; script-src 'unsafe-inline'; base-uri 'none'; object-src 'none'">
+<title>LunaFlow · Steam 출시 자료</title>
+<link rel="icon" href="Icons/Shortcut_256x256.png">
+<style>
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:28px}
+body{margin:0;background:#0a1019;color:#f2f7fc;font:15px/1.6 "Segoe UI","Malgun Gothic",sans-serif;word-break:keep-all}
+body:has(dialog[open]){overflow:hidden}
+:root{--ink:#f2f7fc;--muted:#a9bbc9;--line:#293544;--mint:#84ecd6;--paper:#111c29}
+button,a,input,textarea{font:inherit}
+button,a{color:inherit;cursor:pointer;text-decoration:none;transition:background .18s,color .18s,border-color .18s}
+button{background:none;border:none}
+a:hover,button:hover{color:var(--mint)}
+:focus-visible{outline:3px solid var(--mint);outline-offset:4px}
+h1,h2,h3,p,figure{margin:0}
+h2{font-size:26px;letter-spacing:-.8px}
+h3{font-size:17px}
+img,video{display:block;max-width:100%}
+main,header,footer{width:min(1240px,92vw);margin:auto}
+header,nav,.line,.actions,.cap,.tab,.choose,.bar,.downloads{display:flex;align-items:center;gap:18px}
+header{height:84px;gap:32px}
+header img{width:135px}
+nav{flex:1;gap:28px}
+nav a,.muted,footer{color:var(--muted)}
+.internal{display:flex;align-items:center;gap:9px;font-size:13px;color:#ffcb91}
+.internal svg{width:15px;height:15px}
+.hero{background:#0b162a;position:relative;isolation:isolate;overflow:hidden;border-radius:16px;border:1px solid #2a4059;min-height:385px;display:flex;align-items:center;padding:50px clamp(24px,4vw,62px)}
+.hero:after{content:"";position:absolute;inset:0 0 0 5%;z-index:-2;background:url('Library/Hero_3840x1240.png') no-repeat;background-size:auto 100%;background-position:15% 50%}
+.hero:before{content:"";position:absolute;inset:0;z-index:-1;background:linear-gradient(92deg,#0c172c 0%,#0c172c 21%,#0c172cbd 39%,transparent 64%)}
+.eyebrow{font-size:13px;letter-spacing:1.3px;font-weight:600;color:var(--mint)}
+.eyebrow span{display:inline-block;height:8px;width:8px;transform:rotate(45deg);background:var(--mint);margin:0 9px 1px 1px}
+h1{font-size:clamp(36px,4.2vw,61px);font-weight:700;line-height:1.22;letter-spacing:-2px;margin:14px 0 8px}
+.meta{font-size:16px;color:#c5d6e6}
+.price{font-size:18px;margin-top:20px;display:flex;gap:12px;align-items:baseline}
+.price strong{font-size:31px;font-weight:600;font-variant-numeric:tabular-nums}
+.price small{color:var(--muted);font-size:14px}
+.actions{flex-wrap:wrap;gap:12px;margin-top:22px}
+.download,.copy{display:inline-flex;align-items:center;justify-content:center;gap:17px;min-height:46px;border:1px solid #60798e;border-radius:7px;padding:10px 20px;font-weight:600;background:#132335dc}
+.download:hover,.copy:hover{background:#243748}
+.primary{background:var(--mint);color:#082422;border-color:var(--mint)}
+.primary:hover{background:#acffec;color:#15292a}
+.download span{font-size:13px;font-weight:500}
+.after{display:flex;gap:10px 20px;padding:14px 2px;justify-content:space-between;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.link{color:var(--mint);text-decoration:underline;text-underline-offset:4px;text-decoration-color:#477f7c}
+.link:hover{color:white}
+section:not(.hero){margin-top:52px}
+.line,.cap,.bar,.downloads{justify-content:space-between}
+.line{margin-bottom:18px;flex-wrap:wrap;gap:12px}
+.choose{background:#131f2b;border:1px solid var(--line);border-radius:8px;padding:4px;gap:4px}
+.choose button{border-radius:4px;padding:6px 17px;font-size:14px;color:var(--muted)}
+.choose button[aria-pressed=true]{background:#284451;color:#c7fcf1;font-weight:600}
+.movies{display:grid;grid-template-columns:3.16fr 1fr;gap:22px}
+video{background:#070a10;width:100%;aspect-ratio:16/9;border-radius:10px;border:1px solid var(--line)}
+.portrait{aspect-ratio:9/16}
+.cap{padding-top:10px;font-size:14px;gap:10px;flex-wrap:wrap}
+.cap a{color:var(--mint);font-size:13px}
+.cap span{color:#98adbf;font-size:13px}
+.shots,.art{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.shot{padding:0;text-align:left;color:var(--muted);font-size:14px}
+.shot img{border-radius:7px;border:1px solid var(--line);margin-bottom:7px;aspect-ratio:16/9;background:#1d2831}
+.shot:hover img,.art a:hover img{border-color:var(--mint)}
+.shot span{color:var(--mint);font-variant-numeric:tabular-nums;padding-right:10px}
+.store{display:grid;grid-template-columns:1.35fr 1fr;gap:30px}
+.inputs{min-width:0}
+.bar{margin:0 0 9px;gap:8px}
+.bar label{font-weight:600}
+.bar span{font-weight:400;font-size:13px;color:var(--muted);padding-left:6px}
+.copy{font-size:13px;padding:5px 13px;min-height:34px;border:1px solid #426070}
+.box{resize:vertical;border:1px solid var(--line);background:#101b28;border-radius:8px;padding:14px 17px;line-height:1.65;color:#d9e3ed;width:100%;display:block;margin-bottom:18px}
+#short{height:128px}
+#body{height:260px}
+.filelist{border:1px solid var(--line);background:#101b28;border-radius:10px;overflow:hidden}
+.filelist a{padding:14px 18px;display:flex;justify-content:space-between;align-items:center;gap:16px}
+.filelist a+a{border-top:1px solid var(--line)}
+.filelist a:hover{background:#1a2c3b}
+.filelist span{font-size:12px;color:var(--muted);text-align:right}
+.art{gap:18px}
+.art img{border-radius:7px;background:#111f30;border:1px solid var(--line);width:100%;height:155px;object-fit:contain}
+.art a{min-width:0}
+.art .cap{padding:6px 0 0}
+.ready{padding:24px 28px;border:1px solid #3d474d;border-radius:10px;background:#151e29}
+.ready h3{color:#ffd29d}
+ol{margin:12px 0 0;padding-left:24px}
+.ready li{color:#c3d0dc;padding:4px 0}
+.ready li::marker{color:#ffbd76;font-weight:600}
+.ready b{color:var(--ink)}
+footer{margin:55px auto 0;border-top:1px solid var(--line);padding:20px 0 38px;font-size:13px}
+.downloads{flex-wrap:wrap}
+dialog{background:#111d2b;border:1px solid #3e596e;color:var(--ink);border-radius:10px;max-width:min(96vw,1750px);padding:10px;margin:auto}
+dialog::backdrop{background:#030812ed}
+.viewer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:1px 4px 8px}
+.viewer button{padding:8px 10px}
+dialog img{max-width:91vw;max-height:76vh;object-fit:contain;margin:auto}
+.tab{gap:9px}
+.viewer span{font-size:14px}
+.viewer a{font-size:13px;color:var(--mint)}
+@media(min-width:1150px){.hero:after{background-size:max(112%,1195px) auto;background-position:-36% center;left:9%}
+}
+@media(max-width:1040px){header{gap:22px}
+nav{gap:16px;font-size:14px}
+.hero:after{background-position:-7% 50%;left:0}
+.hero{padding:38px 30px}
+.download{gap:12px;padding:8px 13px}
+#short{height:162px}
+.art img{height:132px}
+}
+@media(max-width:790px){header{height:auto;flex-wrap:wrap;gap:16px;margin:21px auto}
+nav{order:3;flex-basis:100%;justify-content:space-between;gap:9px}
+header>a{margin-right:auto}
+.hero{min-height:325px;padding:28px 22px}
+.hero:after{background-position:calc(66% + 130px) 50%}
+.hero:before{background:linear-gradient(90deg,#0b162a 0%,#0b162aea 34%,#0b162a30 80%)}
+.price{gap:8px;flex-wrap:wrap}
+.price small{display:none}
+.store{grid-template-columns:1fr;gap:10px}
+.movies{grid-template-columns:2.1fr 1fr;gap:14px}
+.movies video{height:auto}
+.movies video:not(.portrait){aspect-ratio:1.25/1;object-fit:contain}
+.portrait{aspect-ratio:9/15}
+.shots,.art{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cap{gap:7px}
+.line h2{font-size:23px}
+section:not(.hero){margin-top:38px}
+.ready{padding:20px}
+#short{height:125px}
+}
+@media(max-width:590px){.hero{min-height:465px;align-items:end;padding:21px 17px}
+.hero:after{background-size:auto 265px;background-position:59% top}
+.hero:before{background:linear-gradient(0deg,#0b162a 43%,transparent 65%)}
+h1{font-size:33px;letter-spacing:-1.2px;margin:8px 0 6px}
+.meta{font-size:14px}
+.price{margin-top:6px}
+.price strong{font-size:26px}
+.price small{display:block;font-size:12px}
+.price{font-size:15px}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:13px}
+.download{padding:9px 5px;gap:6px;font-size:13px}
+.download span{font-size:11px}
+.after{gap:6px}
+.choose button{padding:5px 10px}
+.movies{display:flex;flex-direction:column;gap:26px}
+.movies video:not(.portrait){aspect-ratio:16/9}
+.portrait{aspect-ratio:9/16;max-width:76%;margin:auto}
+.art,.shots{gap:14px 10px}
+.art img{height:105px}
+.art .cap{font-size:13px}
+.cap span{font-size:11px}
+.filelist a{font-size:14px}
+#short{height:178px}
+.ready{padding:18px 15px;font-size:14px}
+.line .muted{font-size:13px}
+.viewer button{padding:6px}
+.viewer span{font-size:12px}
+.viewer{gap:4px}
+.viewer .tab{gap:1px}
+.bar{flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}
+html{scroll-behavior:auto}
+}
+</style>
+</head>
+<body>
+<header><a href="#builds" aria-label="LunaFlow"><img src="Library/Logo_1280x228.png" alt="LunaFlow"></a><nav aria-label="바로 가기"><a href="#videos">영상</a><a href="#screens">화면</a><a href="#copy">상점 문구</a><a href="#art">이미지</a><a href="#checks">출시 준비</a></nav>
+<div class="internal"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.5" y="8" width="13" height="10" rx="2"/><path d="M6 8V5a4 4 0 0 1 8 0v3M10 12v3"/></svg>내부 검토용</div></header>
+<main>
+<section class="hero" id="builds">
+ <div><div class="eyebrow"><span></span>STEAM  /  %%VERSION%%</div>
+ <h1>LunaFlow 출시 자료</h1><p class="meta">Windows x64　·　Unity 6　·　영어 / 한국어</p>
+ <div class="price">한국 첫 판매가 <strong>%%PRICE%%원</strong> <small>출시 할인 없음</small></div>
+ <div class="actions"><a class="download primary" download href="Builds/LunaFlow-Windows.zip">정식판 ZIP <span>%%FULL%% MB ↓</span></a><a class="download" download href="Builds/LunaFlow-Demo-Windows.zip">체험판 ZIP <span>%%DEMO%% MB ↓</span></a></div>
+ </div>
+</section>
+<div class="after"><span>가격과 자료는 등록 전 초안입니다. 공개 테스트에는 체험판 ZIP만 전달하세요.</span><a class="link" href="Publishing/Launch.ko.html">등록 순서와 파일 안내 ↗</a></div>
+<section id="videos">
+<div class="line"><h2>홍보 영상</h2><div class="choose" role="group" aria-label="영상 언어"><button data-lang="EN" aria-pressed="true">English</button><button data-lang="KO" aria-pressed="false">한국어</button></div></div>
+<div class="movies">
+<figure><video id="trailer" aria-label="상점 트레일러" controls playsinline preload="metadata"></video><figcaption class="cap"><strong>Steam 트레일러　<span>30초 · 1920 × 1080</span></strong><div class="tab"><a id="poster" download>포스터</a><a id="longFile" download>MP4 ↓</a></div></figcaption></figure>
+<figure><video id="vertical" class="portrait" aria-label="세로형 영상" controls playsinline preload="metadata"></video><figcaption class="cap"><strong>세로 영상　<span>15초 · 9:16</span></strong><a id="shortFile" download>MP4 ↓</a></figcaption></figure>
+</div>
+</section>
+<section id="screens"><div class="line"><h2>편집기 화면</h2><div class="choose" role="group" aria-label="스크린샷 언어"><button data-lang="EN" aria-pressed="true">English</button><button data-lang="KO" aria-pressed="false">한국어</button></div></div><div class="shots" id="shots"></div></section>
+<section id="copy"><div class="line"><h2>상점 문구</h2><div class="choose" role="group" aria-label="상품 설명 언어"><button data-lang="EN" aria-pressed="true">English</button><button data-lang="KO" aria-pressed="false">한국어</button></div></div>
+ <div class="store"><div class="inputs">
+ <div class="bar"><label for="short">짧은 설명 <span id="count"></span></label><button data-copy="short" class="copy">복사</button></div>
+ <textarea readonly id="short" class="box"></textarea>
+ <div class="bar"><label for="body">소프트웨어 소개 <span>BBCode</span></label><button data-copy="body" class="copy">복사</button></div>
+ <textarea readonly id="body" class="box"></textarea></div>
+ <div><div class="bar"><h3>등록 문서</h3><a href="Publishing/Launch.json" class="link">가격 설정 초안</a></div>
+ <div class="filelist">
+ <a href="Publishing/Launch.ko.html">등록 안내서 <span>한국어 ↗</span></a>
+ <a href="Publishing/Store.en.txt">영어 상품 설명 <span>TXT ↗</span></a>
+ <a href="Publishing/Store.ko.txt">한국어 상품 설명 <span>TXT ↗</span></a>
+ <a href="Publishing/Demo.txt">체험판 소개 <span>영어 · 한국어 ↗</span></a>
+ <a href="Publishing/Promotion.ko.html">채널별 홍보 계획과 문안 <span>한국어 ↗</span></a>
+ <a href="Publishing/Review.en.txt">심사자 안내와 AI 설문 초안 <span>영어 ↗</span></a>
+ <a href="Publishing/Valve-question.en.txt">개인 API 키 관련 Valve 문의 초안 <span>영어 ↗</span></a>
+ <a href="Review/QA.ko.txt">테스트 결과와 지원 범위 <span>한국어 ↗</span></a>
+ </div></div></div>
+</section>
+<section id="art"><div class="line"><h2>등록 이미지</h2><div class="tab"><a class="link" download href="Icons/LunaFlow.ico">ICO ↓</a>　<a class="link" href="Review/Artwork.png">주요 이미지 모아보기 ↗</a></div></div><div class="art" id="media"></div></section>
+<section id="checks" class="ready"><h3>공개 전에 확인할 항목</h3>
+<ol>
+<li><b>Valve에 문의</b>　외부 유료 API 키와 개인 MCP 연결에 적용되는 정책을 확인하고 설문을 완성하세요.</li>
+<li><b>권리와 고객 지원</b>　샘플, Unity 런타임, 영상 음악의 사용 조건과 지원 연락처를 확정하세요.</li>
+<li><b>설치와 배포</b>　서명되지 않은 실행 파일입니다. 별도 Windows PC와 Steam 비공개 빌드에서 설치와 내보내기를 확인하세요.</li>
+<li><b>가격과 일정</b>　한국 가격을 입력하고 해외 가격과 체험판 연결을 정한 뒤 심사 및 출시 예정 기간을 확인하세요.</li>
+</ol></section>
+</main>
+<footer><div class="downloads"><span>LunaFlow %%VERSION%%　·　정식판 포함　·　외부 공유 주의</span><a href="SHA256SUMS.txt" class="link">파일별 SHA-256 ↗</a></div></footer>
+<dialog id="viewer" aria-label="스크린샷 크게 보기"><div class="viewer"><div class="tab"><button id="prev" aria-label="이전 이미지">←</button><span id="current"></span><button id="next" aria-label="다음 이미지">→</button></div><a id="still" download>PNG ↓</a><button id="close">닫기</button></div><img id="large" alt=""></dialog>
+<script>
+const info=%%DATA%%;
+const by=id=>document.getElementById(id)
+const names=['동작 편집','가중치 확인','손발 조작','파티클 효과','미리보기','Unity 6 연동']
+let index=0, screenLang='EN'
+function openShot(n){
+ index=(n+names.length)%names.length
+ const file=info[screenLang].shots[index]
+ by('current').textContent=(index+1)+' / 6　'+names[index]
+ by('large').src=file
+ by('large').alt=names[index]
+ by('still').href=file
+ if(!by('viewer').open)by('viewer').showModal()
+}
+by('prev').onclick=()=>openShot(index-1)
+by('next').onclick=()=>openShot(index+1)
+by('close').onclick=()=>by('viewer').close()
+by('viewer').addEventListener('keydown',e=>{if(e.key==='ArrowLeft')openShot(index-1);if(e.key==='ArrowRight')openShot(index+1)})
+function select(section,lang){
+ const target=info[lang]
+ section.querySelectorAll('[data-lang]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.lang===lang)))
+ if(section.id==='videos'){
+   by('poster').href=by('trailer').poster='Trailers/Poster-'+lang+'.png'
+   by('longFile').href=by('trailer').src='Trailers/LunaFlow-'+lang+'.mp4'
+   by('vertical').poster='Review/Short-'+lang+'.png'
+   by('shortFile').href=by('vertical').src='Social/LunaFlow-Short-'+lang+'.mp4'
+ }else if(section.id==='screens'){
+   screenLang=lang
+   by('shots').replaceChildren()
+   target.shots.forEach((path,i)=>{
+    const item=document.createElement('button')
+    item.className='shot'
+    item.innerHTML='<img loading="lazy" src="'+path+'" alt="'+names[i]+'"><span>0'+(i+1)+'</span>'+names[i]
+    item.onclick=()=>openShot(i)
+    by('shots').append(item)
+   })
+ }else{
+   for(const field of ['body','short']){by(field).lang=lang==='KO'?'ko':'en';by(field).value=target[field];by(field).scrollTop=0}
+   by('count').textContent=target.short.length+'자'
+ }
+}
+for (const id of ['screens','copy','videos']) {
+ const section=by(id)
+ section.querySelectorAll('[data-lang]').forEach(button=>button.onclick=()=>select(section,button.dataset.lang))
+ select(section,'EN')
+}
+for(const id of ['trailer','vertical'])by(id).onplay=()=>by(id==='trailer'?'vertical':'trailer').pause()
+document.querySelectorAll('[data-copy]').forEach(btn=>btn.onclick=async()=>{
+ const area=by(btn.dataset.copy)
+ let ok=false
+ try{await navigator.clipboard.writeText(area.value);ok=true}catch{
+    area.focus();area.select()
+    try{ok=document.execCommand('copy')}catch{}
+ }
+ btn.textContent=ok?'복사됨':'Ctrl+C로 복사'
+ setTimeout(()=>btn.textContent='복사',1700)
+})
+for(const [file,title,dim] of info.art){
+ const element=document.createElement('a')
+ element.href=file
+ element.innerHTML='<img loading="lazy" src="'+file+'" alt="'+title+'"><div class="cap">'+title+'<span>'+dim+' ↗</span></div>'
+ by('media').append(element)
+}
+</script>
+</body></html>

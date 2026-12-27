@@ -43,19 +43,13 @@ void Pulse(){
 }
 }
 
-bool EditorApp::HelpBotAvailable() const{
-    try{
-        const auto root=CopilotProjectRoot();HelpBotSettings(root);
-        return std::filesystem::is_regular_file(root/L"agent_service/copilot_client/bin/Release/net10.0/CopilotConnection.exe");
-    }catch(const std::exception&){return false;}
-}
 void EditorApp::ToggleHelpBot(){
     auto& s=helpBot_;s.show=!s.show;
     if(!s.show)return;
-    if(!s.ready){s.knowledge=LoadHelpKnowledge(ExecutableFolder());s.ready=true;}
-    s.configured=HelpBotAvailable();
-    // First open: use the Copilot Studio agent when it is set up, otherwise answer from the bundled manual.
-    if(s.mode<0)s.mode=s.configured?0:1;
+    if(!s.ready){s.knowledge=LoadHelpKnowledge(ExecutableFolder(),settings_.korean);s.ready=true;}
+    s.configured=ModelReady();
+    // Offline by default, even if a paid API connection exists.
+    if(s.mode<0)s.mode=1;
     s.focusInput=true;s.scroll=true;
 }
 void EditorApp::NewHelpConversation(){
@@ -73,9 +67,8 @@ Json EditorApp::HelpAppContext() const{
     // Keep the existing agent contract, while exposing the unified editor's view.
     context["workspace"]=target_==Target::Effect?"VFX":target_==Target::Object?"Scene":"Animation";
     context["view"]=review_.active?"Preview":"Edit";
+    context["edition"]=demo_?"demo":"full";
     context["uiLanguage"]=settings_.korean?"ko":"en";
-    context["characterFile"]=model_.source.empty()?std::string("(none)"):model_.source.filename().u8string();
-    context["projectFile"]=projectPath_.empty()?std::string("(unsaved project)"):projectPath_.filename().u8string();
     context["unsavedChanges"]=dirty_;
     context["boneCount"]=model_.skeleton.bones.size();
     context["needsAutoRig"]=NeedsAutoRig(model_);
@@ -88,14 +81,9 @@ Json EditorApp::HelpAppContext() const{
     context["effectCount"]=model_.effects.size();
     if(selectedEffect_>=0&&static_cast<size_t>(selectedEffect_)<model_.effects.size())context["selectedEffect"]=model_.effects[static_cast<size_t>(selectedEffect_)].name;
     context["webcamMocapOpen"]=mocap_.show||mocap_.active;
-    context["animationAiBusy"]=copilotActive_;
-    try{
-        const auto root=CopilotProjectRoot();const auto animation=AgentSettingsFile(root/L"agent_service/copilot_client");
-        context["animationAgentConfigured"]=std::filesystem::is_regular_file(animation);
-        // Lets the helper skip Microsoft sign-in steps in the sign-in-free demo build.
-        context["aiSignInRequired"]=!AgentSignInFree(animation);
-    }catch(const std::exception&){context["animationAgentConfigured"]=false;context["aiSignInRequired"]=true;}
-    context["vfxAgentConfigured"]=VfxAgentAvailable();
+    context["animationAiBusy"]=assistantActive_;
+    context["modelConfigured"]=ModelReady();
+    context["mcpEnabled"]=mcp_.Enabled();
     return context;
 }
 void EditorApp::AddLocalHelpAnswer(const std::string& question,const std::string& note){
@@ -106,21 +94,21 @@ void EditorApp::AddLocalHelpAnswer(const std::string& question,const std::string
 bool EditorApp::AskHelpBot(const std::string& raw){
     auto& s=helpBot_;const auto question=Trimmed(raw);
     if(question.empty()||s.active)return false;
-    if(!s.ready){s.knowledge=LoadHelpKnowledge(ExecutableFolder());s.ready=true;}
+    if(!s.ready){s.knowledge=LoadHelpKnowledge(ExecutableFolder(),settings_.korean);s.ready=true;}
     if(s.mode<0)s.mode=1;
+    if(s.mode==0&&!ModelReady()){OpenConnections();return false;}
     s.prompt[0]=0;s.scroll=true;s.focusInput=true;
     if(s.mode==1){s.messages.push_back({true,question,"",-1,{}});AddLocalHelpAnswer(question);return true;}
     try{
-        const auto root=CopilotProjectRoot();const auto config=HelpBotSettings(root);
         // The request is built before the question joins the list, so <history> holds only earlier turns.
         auto request=HelpBotRequest(s,question,HelpAppContext(),settings_.korean);
-        helpProcess_.Submit(root,request,config);
+        helpProcess_.Submit(connection_,request);
         s.sessionId=request["sessionId"].get<std::string>();s.request=std::move(request);
-        s.active=true;s.elapsed=0;s.stage=T("Copilot Studio 도우미에 연결하고 있습니다.","Connecting to the Copilot Studio helper.");
+        s.active=true;s.elapsed=0;s.stage=T("AI 도우미에 연결하고 있습니다.","Connecting to the AI helper.");
         s.messages.push_back({true,question,"",-1,{}});
     }catch(const std::exception& e){
         s.configured=false;s.messages.push_back({true,question,"",-1,{}});
-        AddLocalHelpAnswer(question,std::string(T("Copilot Studio 도우미를 사용할 수 없어 내장 도움말로 답합니다. (","The Copilot Studio helper is unavailable, so the built-in manual answers. ("))+e.what()+")");
+        AddLocalHelpAnswer(question,std::string(T("AI 도우미를 사용할 수 없어 내장 도움말로 답합니다. (","The AI helper is unavailable, so the built-in manual answers. ("))+e.what()+")");
     }
     return true;
 }
@@ -134,14 +122,14 @@ void EditorApp::HandleHelpEvent(const Json& event){
     s.active=false;s.stage.clear();s.scroll=true;s.focusInput=true;
     if(state=="failed"){
         s.request=Json();
-        AddLocalHelpAnswer(question,std::string(T("Copilot Studio 응답 실패: ","Copilot Studio failed: "))+message+T("\n내장 도움말로 대신 답합니다.","\nAnswering from the built-in manual instead."));
+        AddLocalHelpAnswer(question,std::string(T("모델 응답 실패: ","Assistant failed: "))+message+T("\n내장 도움말로 대신 답합니다.","\nAnswering from the built-in manual instead."));
         return;
     }
     if(event.contains("conversationId")&&event["conversationId"].is_string()){
         const auto id=event["conversationId"].get<std::string>();
         if(!id.empty()&&id.size()<=256)s.conversationId=id;
     }
-    HelpMessage reply{false,HelpDisplayText(message),"Copilot Studio",s.elapsed,{}};
+    HelpMessage reply{false,HelpDisplayText(message),"Assistant",s.elapsed,{}};
     if(Blank(reply.text))reply.text=T("도우미가 빈 답변을 반환했습니다. 질문을 바꿔 다시 시도하세요.","The helper returned an empty answer. Try rephrasing the question.");
     if(event.contains("suggestions")&&event["suggestions"].is_array())
         for(const auto& item:event["suggestions"])
@@ -154,6 +142,7 @@ void EditorApp::PumpHelpBot(float deltaTime){
 }
 void EditorApp::HelpBotWindow(){
     auto& s=helpBot_;if(!s.show)return;
+    if(!s.ready){s.knowledge=LoadHelpKnowledge(ExecutableFolder(),settings_.korean);s.ready=true;}
     const auto* main=ImGui::GetMainViewport();const float margin=UiScale(12);
     const ImVec2 area{std::max(main->WorkSize.x-margin*2,UiScale(200)),std::max(main->WorkSize.y-margin*2,UiScale(200))};
     const ImVec2 size{std::min(UiScale(420),std::max(area.x*.45f,std::min(UiScale(320),area.x))),std::min(UiScale(560),area.y*.78f)};
@@ -182,12 +171,12 @@ void EditorApp::HelpBotWindow(){
     auto segment=[&](const char* label,int mode,const char* tip){
         const bool selected=s.mode==mode;
         ImGui::PushStyleColor(ImGuiCol_Button,selected?ImVec4{.17f,.35f,.33f,1}:ImGui::GetStyleColorVec4(ImGuiCol_FrameBg));
-        if(ImGui::Button(label)&&!selected){s.mode=mode;if(mode==0)s.configured=HelpBotAvailable();s.focusInput=true;}
+        if(ImGui::Button(label)&&!selected){s.mode=mode;if(mode==0)s.configured=ModelReady();s.focusInput=true;}
         ImGui::PopStyleColor();
         if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort|ImGuiHoveredFlags_AllowWhenDisabled))ImGui::SetTooltip("%s",tip);
     };
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,{UiScale(1),style.ItemSpacing.y});
-    segment("Copilot###HelpCopilot",0,T("Copilot Studio 도우미 에이전트가 답합니다. 대화 맥락을 기억합니다.","The Copilot Studio helper agent answers and remembers the conversation."));
+    segment(T("모델###HelpModel","Model###HelpModel"),0,T("선택한 모델에 질문과 관련 도움말, 화면 정보를 보냅니다.","Send your question, related manual sections and editor context to the selected model."));
     ImGui::SameLine();
     segment(T("내장 도움말###HelpManual","Manual###HelpManual"),1,T("인터넷 없이 내장 사용 설명서에서 바로 찾아 답합니다.","Answers instantly from the bundled manual, offline."));
     ImGui::PopStyleVar();
@@ -196,15 +185,11 @@ void EditorApp::HelpBotWindow(){
     ImGui::SameLine(std::max(ImGui::GetCursorPosX(),headerRight-newWidth));
     if(ImGui::Button(newLabel))NewHelpConversation();
     ImGui::EndDisabled();
+    s.configured=ModelReady();
     if(s.mode==0&&!s.configured){
-        ImGui::PushStyleColor(ImGuiCol_Text,Warning);
-        ImGui::TextWrapped("%s",T("Copilot Studio 도우미가 아직 설정되지 않았습니다. LunaFlow-HelpBot/SETUP.ko.md 순서대로 Configure.ps1을 실행하세요. 그 전까지는 내장 도움말로 답합니다.",
-            "The Copilot Studio helper is not set up yet. Follow LunaFlow-HelpBot/SETUP.ko.md and run Configure.ps1. Until then the built-in manual answers."));
-        ImGui::PopStyleColor();
-        if(ImGui::SmallButton(T("내장 도움말로 전환","Switch to the manual"))){s.mode=1;s.focusInput=true;}
-        ImGui::SameLine();if(ImGui::SmallButton(T("다시 확인","Check again")))s.configured=HelpBotAvailable();
-    }else ImGui::TextDisabled("%s",s.mode==0?T("Copilot Studio · 사용 설명서를 근거로 답합니다","Copilot Studio · grounded in the LunaFlow manual")
-                                           :T("오프라인 · 내장 사용 설명서에서 찾습니다","Offline · searches the bundled manual"));
+        if(ImGui::SmallButton(T("모델 연결…","Connect model…")))OpenConnections();
+        ImGui::SameLine();ImGui::TextDisabled("%s",T("오프라인은 내장 도움말","Manual works offline"));
+    }else ImGui::TextDisabled("%s",s.mode==0?Provider(connection_.provider).name:T("오프라인 · 내장 도움말","Offline · bundled manual"));
     ImGui::Separator();
 
     const float line=ImGui::GetTextLineHeight();
@@ -257,7 +242,7 @@ void EditorApp::HelpBotWindow(){
     }
     if(s.active){
         // Placeholder answer while waiting, matching the animation AI: breathing dot, shimmering label and the real stage.
-        ImGui::TextColored(Teal,"%s",T("LunaFlow 도우미","LunaFlow helper"));ImGui::SameLine();ImGui::TextDisabled("Copilot Studio");
+        ImGui::TextColored(Teal,"%s",T("LunaFlow 도우미","LunaFlow helper"));ImGui::SameLine();ImGui::TextDisabled("%s",Provider(connection_.provider).name);
         Pulse();ShimmerText(T("생각 중…","Thinking…"),{.45f,.55f,.54f,1},{.88f,1,.97f,1});
         ImGui::SameLine();ImGui::TextDisabled(T("%.0f초","%.0fs"),s.elapsed);
         if(!s.stage.empty()){

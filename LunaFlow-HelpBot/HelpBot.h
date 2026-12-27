@@ -30,20 +30,19 @@ struct HelpBotState {
     std::string conversationId,sessionId,stage;
     Json request;
     bool show=false,scroll=false,active=false,focusInput=false,ready=false,configured=false;
-    int mode=-1; // -1 = choose on first open, 0 = Copilot Studio agent, 1 = bundled manual
+    int mode=-1; // -1 = choose on first open, 0 = Assistant agent, 1 = bundled manual
     float elapsed=0;
     float layoutScale=0; // UI scale the floating window was last laid out for
 };
 
 std::vector<HelpTopic> ParseHelpKnowledge(const std::string& markdown);
-std::vector<HelpTopic> LoadHelpKnowledge(const std::filesystem::path& exeFolder);
+std::vector<HelpTopic> LoadHelpKnowledge(const std::filesystem::path& exeFolder,bool korean=false);
 // Indices of the best matching topics, best first, paired with their scores.
 std::vector<std::pair<int,int>> RankHelpTopics(const std::vector<HelpTopic>&,const std::string& question,size_t limit=3);
 constexpr int HelpConfidentScore=3;
 HelpAnswer LocalHelpAnswer(const std::vector<HelpTopic>&,const std::string& question,bool korean);
-// Request for the dedicated Copilot Studio help agent. Manual excerpts ground the answer.
+// Request for the dedicated Assistant help agent. Manual excerpts ground the answer.
 Json HelpBotRequest(const HelpBotState&,const std::string& question,const Json& appContext,bool korean);
-// Copilot replies arrive as Markdown; ImGui shows plain wrapped text.
+// Assistant replies arrive as Markdown; ImGui shows plain wrapped text.
 std::string HelpDisplayText(const std::string& markdown);
-std::filesystem::path HelpBotSettings(const std::filesystem::path& projectRoot);
 }

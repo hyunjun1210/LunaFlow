@@ -1,4 +1,5 @@
 #include "App/EditorApp.h"
+#include "AgentBridge/SceneRequest.h"
 #include "App/UiTheme.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -31,20 +32,26 @@ struct EditorAppTestAccess {
     }
     static void Keep(EditorApp& app){app.FinishCheck(true);}
     static void ClosePreview(EditorApp& app){app.FinishCheck(false);}
-    static void Default(EditorApp& app){app.LoadDefaultCharacter();}
+    static void Default(EditorApp& app){
+        auto fixture=ImportScene(std::filesystem::path(LUNAFLOW_SOURCE_DIR)/"Assets"/"Characters"/"DefaultCharacter.fbx");
+        RemoveReferenceImagePlanes(fixture);AutoRig(fixture);app.UseModel(std::move(fixture));
+        app.options_.skeleton=false;app.handleVisible_=false;
+        const auto& bones=app.model_.skeleton.bones;
+        for(size_t i=0;i<bones.size();++i)if(bones[i].name=="RightUpperArm")app.selectedBone_=static_cast<int>(i);
+    }
     static size_t Affected(EditorApp& app){return app.renderer_.WeightedVertices(app.selectedBone_);}
     static bool Error(const EditorApp& app){return app.error_;}
     static void Redo(EditorApp& app){app.Redo();}
     static const ModelAsset& Model(const EditorApp& app){return app.model_;}
-    static void BeginThinking(EditorApp& app){app.editPlan_=EditPlan{};app.copilotActive_=true;app.copilotElapsed_=0;app.copilotThought_=-1;app.status_="Copilot Studio에 요청을 전송했습니다.";app.copilotActivity_.clear();app.NoteCopilotActivity(app.status_);}
-    static void NoteAi(EditorApp& app,const char* stage){app.status_=stage;app.NoteCopilotActivity(stage);}
-    static size_t AiActivity(const EditorApp& app){return app.copilotActivity_.size();}
-    static void ReplyAi(EditorApp& app,const char* text){app.AddCopilotReply(text);app.copilotActive_=false;}
+    static void BeginThinking(EditorApp& app){app.editPlan_=EditPlan{};app.assistantActive_=true;app.assistantElapsed_=0;app.assistantThought_=-1;app.status_="모델에 요청을 전송했습니다.";app.assistantActivity_.clear();app.NoteAssistantActivity(app.status_);}
+    static void NoteAi(EditorApp& app,const char* stage){app.status_=stage;app.NoteAssistantActivity(stage);}
+    static size_t AiActivity(const EditorApp& app){return app.assistantActivity_.size();}
+    static void ReplyAi(EditorApp& app,const char* text){app.AddAssistantReply(text);app.assistantActive_=false;}
     static float LastThought(const EditorApp& app){return app.messages_.empty()?-1:app.messages_.back().thought;}
     static size_t LastActivity(const EditorApp& app){return app.messages_.empty()?0:app.messages_.back().activity.size();}
-    static bool AiActive(const EditorApp& app){return app.copilotActive_;}
-    static float AiElapsed(const EditorApp& app){return app.copilotElapsed_;}
-    static void CancelAi(EditorApp& app){app.CancelCopilot();}
+    static bool AiActive(const EditorApp& app){return app.assistantActive_;}
+    static float AiElapsed(const EditorApp& app){return app.assistantElapsed_;}
+    static void CancelAi(EditorApp& app){app.CancelAssistant();}
     static const std::vector<EffectData>& Effects(const EditorApp& app){return app.model_.effects;}
     static void PauseAt(EditorApp& app,double time){app.playing_=false;app.SetTime(time);}
     static void Play(EditorApp& app,bool on){app.playing_=on;}
@@ -94,10 +101,12 @@ struct EditorAppTestAccess {
         auto step=[](const char* id,const char* op,const char* target,const Json& args){return Json{{"stepId",id},{"operation",op},{"targetRef",target},{"description",std::string(op)=="retime_motion"?"선택한 동작의 길이를 1.5초로 변경합니다.":"선택한 오른손에 불꽃 파티클을 생성합니다."},{"resultRef",""},{"argumentsJson",args.dump()}};};
         Json plan={{"format","lunaflow.edit.plan"},{"version",1},{"requestId",request["requestId"]},{"sessionId",request["sessionId"]},{"summary","UI integration"},{"steps",Json::array({
             step("s1","retime_motion","selectedClip",{{"duration",1.5}}),step("s2","create_particles","selectedBone",{{"preset","fire"}})})}};
-        app.editPlan_.Begin(app.model_,request,plan);app.copilotRequest_=request;app.copilotActive_=true;app.copilotUndoCaptured_=false;app.copilotStepTime_=0;
+        plan=NormalizeProposal(request,std::move(plan));
+        app.editPlan_.Begin(app.model_,request,plan);app.assistantRequest_=request;app.assistantActive_=true;app.assistantUndoCaptured_=false;app.assistantStepTime_=0;
+        app.modelReview_={"","pending_review",app.SceneToken(),"",nullptr,plan};
     }
     static size_t Completed(const EditorApp& app){return app.editPlan_.Completed();}
-    static void NextAi(EditorApp& app){app.copilotStepTime_=0;}
+    static void NextAi(EditorApp& app){app.assistantStepTime_=0;}
     static void OpenAdaptation(EditorApp& app){app.motionSource_=std::make_shared<ModelAsset>(MakeDemoScene());app.motionSource_->source="SampleMotion.fbx";app.sourceMotion_=0;app.showRetarget_=true;}
     static size_t Clips(const EditorApp& app){return app.model_.clips.size();}
     static bool Adapted(const EditorApp& app){return app.hasProportionReport_&&app.proportionReport_.mappedBones>0;}
@@ -156,7 +165,8 @@ int main() {
             const auto preferences=std::filesystem::current_path()/"test-output"/"ui-preferences.json";
             const bool hadPreferences=std::filesystem::exists(preferences);const auto previousWrite=hadPreferences?std::filesystem::last_write_time(preferences):std::filesystem::file_time_type{};
             EditorApp app(nullptr,device.Get(),context.Get(),std::filesystem::path(LUNAFLOW_SOURCE_DIR)/"Rendering"/"Shaders",preferences);
-            Check(EditorAppTestAccess::Model(app).source.filename()=="DefaultCharacter.fbx","Startup opens the bundled default character");
+            Check(EditorAppTestAccess::Model(app).source.filename()=="Courier","Startup uses the built-in Courier");
+            Check(!NeedsAutoRig(EditorAppTestAccess::Model(app)),"Built-in Courier has a working rig");
             Check(!EditorAppTestAccess::Model(app).meshes.empty(),"Default character has renderable geometry");
             ImVec2 mouse{4,70};int frameWidth=1440,frameHeight=900;
             auto frame=[&](int width,int height,bool wheel,bool stable=true){
@@ -202,7 +212,27 @@ int main() {
                 auto folder=std::filesystem::current_path()/"test-output";std::filesystem::create_directories(folder);std::ofstream image(folder/filename,std::ios::binary);
                 for(unsigned y=0;y<desc.Height;++y)image.write(static_cast<const char*>(map.pData)+static_cast<size_t>(y)*map.RowPitch,desc.Width*4);context->Unmap(staging.Get(),0);
             };
+            {
+                using A=EditorAppTestAccess;
+                for(int i=0;i<4;++i)tick();
+                saveImage("ui-first-run.rgba");
+                ImGuiWindow* curves=nullptr;
+                for(auto* window:ImGui::GetCurrentContext()->Windows)
+                    if(window->Active&&std::strstr(window->Name,"/motion-curves_"))curves=window;
+                Check(curves,"First launch shows motion curves");
+                const auto area=curves->WorkRect;
+                const auto left=area.Min.x+UiScale(43),right=area.Max.x-UiScale(9);
+                mouse={(left+right)*.5f,area.Max.y-UiScale(52)};
+                tick();io.AddMouseButtonEvent(0,true);tick();
+                Check(std::abs(A::Time(app)-1.6)<.001&&std::abs(A::SelectedKey(app)-1.6)<.001,"Selecting a curve key seeks to its exact time");
+                mouse.x=left+(right-left)*.75f;tick();
+                Check(std::abs(A::Time(app)-2.4)<.001,"Scrub the curve to 75 percent");
+                io.AddMouseButtonEvent(0,false);tick();mouse={4,70};tick();
+                Check(std::abs(A::Time(app)-2.4)<.001&&!A::Dirty(app),"Release stops scrubbing without editing");
+                A::Default(app);
+            }
             for(int i=0;i<3;++i)tick();saveImage("ui-default-character.rgba");
+            app.SetLanguage(true);for(int i=0;i<3;++i)tick();
             {
                 // Walk through the first session with pointer / key events at
                 // 1440 x 900. Do not set selections or pose data directly.
@@ -329,6 +359,10 @@ int main() {
                 Check(!A::Dirty(app)&&file.model.effects.size()==2&&file.model.clips.size()==2&&
                       file.model.skeleton.bones.at(file.model.effects[1].bone).name=="LeftFoot",
                       "Save and reopen the gesture with its attachments");
+                key(ImGuiKey_Z,true);
+                Check(A::Dirty(app)&&A::Effects(app).size()==1,"Undo away from a save marks the project modified");
+                A::Redo(app);tick();
+                Check(!A::Dirty(app)&&A::Effects(app).size()==2,"Redo to the saved version clears the modified marker");
                 const auto raw=A::Model(app).source;
                 const auto sceneBefore=EditStateFingerprint(A::Model(app));
                 auto popup=[](const char* id)->ImGuiWindow*{
@@ -368,7 +402,9 @@ int main() {
                 Check(!A::Error(app)&&A::Model(app).objects.size()==objects+1&&A::Dirty(app)&&A::Effects(app).size()==2,
                       "Adding an OBJ from Explorer preserves the existing character and effects");
                 key(ImGuiKey_Z,true);
-                Check(A::Model(app).objects.size()==objects&&A::Effects(app).size()==2,"Undo the dropped prop");
+                Check(A::Model(app).objects.size()==objects&&A::Effects(app).size()==2&&!A::Dirty(app),"Undo the dropped prop restores the saved project");
+                A::Redo(app);tick();
+                Check(A::Dirty(app)&&A::Model(app).objects.size()==objects+1,"Restoring the prop requires a save");
                 app.QueueFile(raw);tick();tick();tick();
                 const auto importer=popup("###FbxImport");Check(importer,"Dropped FBX can be reopened");
                 ImGui::ActivateItemByID(ImHashStr("###FbxCharacter",0,importer->ID));tick();tick();
@@ -601,7 +637,7 @@ int main() {
             ConfigureUiTheme(1);app.SetLanguage(true);for(int i=0;i<3;++i)frame(1440,900,false,i==2);
             EditorAppTestAccess::BeginThinking(app);for(int i=0;i<4;++i)tick();
             Check(EditorAppTestAccess::AiActive(app)&&EditorAppTestAccess::AiElapsed(app)>0,"Waiting AI displays activity with elapsed time");
-            EditorAppTestAccess::NoteAi(app,"Copilot Studio에서 현재 장면의 편집 계획을 생성하고 있습니다.");EditorAppTestAccess::NoteAi(app,"Copilot Studio에서 현재 장면의 편집 계획을 생성하고 있습니다.");tick();
+            EditorAppTestAccess::NoteAi(app,"모델에서 현재 장면의 편집 계획을 생성하고 있습니다.");EditorAppTestAccess::NoteAi(app,"모델에서 현재 장면의 편집 계획을 생성하고 있습니다.");tick();
             Check(EditorAppTestAccess::AiActivity(app)==2,"Thinking stages are listed once each");
             saveImage("ui-ai-thinking.rgba");
             EditorAppTestAccess::CancelAi(app);tick();
@@ -611,10 +647,19 @@ int main() {
             Check(EditorAppTestAccess::LastThought(app)>0&&EditorAppTestAccess::LastActivity(app)==1&&!EditorAppTestAccess::AiActive(app),"Reply keeps how long the AI thought and its stages");
             saveImage("ui-ai-thought.rgba");
             const auto beforeAiDuration=EditorAppTestAccess::Duration(app);const auto beforeAiEffects=EditorAppTestAccess::Effects(app).size();
-            EditorAppTestAccess::BeginAi(app);tick();
+            EditorAppTestAccess::BeginAi(app);tick();tick();tick();
+            auto* reviewPopup=ImGui::FindWindowByName("###McpReview");
+            Check(reviewPopup&&reviewPopup->Active&&EditorAppTestAccess::Completed(app)==0&&
+                EditorAppTestAccess::Duration(app)==beforeAiDuration,"Review blocks all AI steps");
+            saveImage("ui-model-review.rgba");
+            ImGui::ActivateItemByID(ImHashStr("###RejectMcp",0,reviewPopup->ID));tick();tick();
+            Check(!EditorAppTestAccess::AiActive(app)&&EditorAppTestAccess::Duration(app)==beforeAiDuration&&
+                EditorAppTestAccess::Effects(app).size()==beforeAiEffects,"Declining the proposal preserves the scene");
+            EditorAppTestAccess::BeginAi(app);tick();tick();tick();
+            ImGui::ActivateItemByID(ImHashStr("##apply-mcp",0,reviewPopup->ID));tick();tick();
             Check(EditorAppTestAccess::Completed(app)==1&&EditorAppTestAccess::Duration(app)==1.5&&EditorAppTestAccess::Effects(app).size()==beforeAiEffects,"AI applies one step per visible update");
             EditorAppTestAccess::NextAi(app);tick();Check(EditorAppTestAccess::Completed(app)==2&&EditorAppTestAccess::Effects(app).size()==beforeAiEffects+1,"AI particle step updates actual effect data");
-            EditorAppTestAccess::PauseAt(app,.6);tick();saveImage("ui-copilot-steps.rgba");
+            EditorAppTestAccess::PauseAt(app,.6);tick();saveImage("ui-assistant-steps.rgba");
             EditorAppTestAccess::Undo(app);tick();Check(EditorAppTestAccess::Duration(app)==beforeAiDuration&&EditorAppTestAccess::Effects(app).size()==beforeAiEffects,"One undo restores both AI animation and effect edits");
             EditorAppTestAccess::OpenFbx(app);tick();tick();
             ImGuiWindow* fbxPopup=nullptr;for(auto* window:ImGui::GetCurrentContext()->Windows)if(window->Active&&std::strstr(window->Name,"###FbxImport"))fbxPopup=window;

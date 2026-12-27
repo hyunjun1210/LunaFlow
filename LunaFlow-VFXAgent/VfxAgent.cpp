@@ -1,5 +1,5 @@
 #include "VfxAgent.h"
-#include "AgentBridge/CopilotProcess.h"
+#include "AgentBridge/SceneRequest.h"
 #include <stdexcept>
 
 namespace LunaFlow {
@@ -19,24 +19,7 @@ Json VfxAgentRequest(Json request,const VfxAgentState& state){
         "preview_motion can play the existing clip without changing its data. "
         "Do not claim execution, shader creation, texture generation or Unity Graph editing. "
         "For questions with no requested edit, use needsClarification=true and put the explanation in question.";
-    request["conversationHistory"]=Json::array();
-    // Bound request history without truncating a UTF-8 message in the middle of a character.
-    size_t start=state.messages.size(),bytes=0;
-    while(start>0&&state.messages.size()-start<12){
-        const auto size=state.messages[start-1].text.size();
-        if(size>32768-bytes)break;
-        bytes+=size;--start;
-    }
-    for(size_t i=start;i<state.messages.size();++i){
-        const auto& message=state.messages[i];
-        request["conversationHistory"].push_back({{"role",message.user?"user":"assistant"},{"text",message.text}});
-    }
+    AddEditHistory(request,state.messages);
     return request;
-}
-std::filesystem::path VfxAgentSettings(const std::filesystem::path& root){
-    const auto config=AgentSettingsFile(root/L"LunaFlow-VFXAgent");
-    if(!std::filesystem::is_regular_file(config))
-        throw std::runtime_error("VFX agent settings are missing. Follow LunaFlow-VFXAgent/SETUP.ko.md and create its settings.public.json or settings.local.json. The animation agent will not be used as a fallback.");
-    return config;
 }
 }

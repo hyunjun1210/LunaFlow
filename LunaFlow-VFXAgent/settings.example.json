@@ -1,7 +1,0 @@
-{
-  "SuppliedEndpoint": "",
-  "EnvironmentId": "<VFX-agent-environment-GUID>",
-  "SchemaName": "<VFX-agent-schema-name>",
-  "TenantId": "<Microsoft-Entra-tenant-GUID>",
-  "AppClientId": "<public-client-application-GUID>"
-}

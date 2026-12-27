@@ -5,7 +5,7 @@
 #include <unordered_map>
 
 namespace LunaFlow {
-// Provider-neutral boundary. Network transport is intentionally not enabled yet.
+// Provider-neutral boundary.
 // Workers submit immutable result JSON; only Drain on the UI thread edits the scene.
 class AgentSession {
 public:

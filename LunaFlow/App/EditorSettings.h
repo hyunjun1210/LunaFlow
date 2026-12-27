@@ -3,7 +3,7 @@
 
 namespace LunaFlow {
 struct EditorSettings {
-    bool korean=true,vsync=true,showFps=true;
+    bool korean=false,vsync=true,showFps=true;
     int frameLimit=120,timelineFps=60,bakeFps=60;
     bool limbIK=true;
 };

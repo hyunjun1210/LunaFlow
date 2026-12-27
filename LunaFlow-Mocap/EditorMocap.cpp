@@ -236,10 +236,9 @@ const char* FramingHint(Framing framing,bool ko) {
 }
 void InitFolder(Mocap::EditorState& m) {
     if(m.folder[0])return;
-    // A portable package ships LunaFlow-Mocap next to LunaFlow.exe; source builds use the checkout folder.
-    wchar_t file[32768]{};GetModuleFileNameW(nullptr,file,32768);std::error_code ec;
-    const auto packaged=std::filesystem::path(file).parent_path()/L"LunaFlow-Mocap";
-    const auto folder=std::filesystem::is_regular_file(packaged/L"Tracker"/L"tracker.py",ec)?packaged:std::filesystem::path(LUNAFLOW_MOCAP_DIR);
+    // Only use an explicitly installed sibling tracker. Never fall back to the build machine.
+    wchar_t file[32768]{};GetModuleFileNameW(nullptr,file,32768);
+    const auto folder=std::filesystem::path(file).parent_path()/L"LunaFlow-Mocap";
     strncpy_s(m.folder,sizeof(m.folder),folder.u8string().c_str(),_TRUNCATE);
 }
 std::filesystem::path Root(const Mocap::EditorState& m) {return std::filesystem::u8path(m.folder);}
@@ -265,7 +264,7 @@ void EditorApp::StartMocap() {
     const auto root=Root(m);
     const float smoothing=m.capture.smoothingSeconds;
     m.capture.Configure(model_.skeleton);m.capture.smoothingSeconds=smoothing;m.capture.BeginCalibration();
-    CancelCopilot();
+    CancelAssistant();
     m.tracker.Start(root/L".venv"/L"Scripts"/L"python.exe",root/L"Tracker"/L"tracker.py",
         root/L"Models"/L"pose_landmarker_lite.task",m.camera);
     m.active=true;m.stopping=false;m.show=true;m.cameraReady=false;m.countdownEnd=-1;m.review=-1;m.scrubbing=false;

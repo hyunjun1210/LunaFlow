@@ -14,19 +14,27 @@ static XMFLOAT3 R3(const Json& j){if(j.size()!=3||!j.is_array())throw std::runti
 static XMFLOAT4 R4(const Json& j){if(j.size()!=4||!j.is_array())throw std::runtime_error("Invalid scene quaternion.");return {Num(j[0]),Num(j[1]),Num(j[2]),Num(j[3])};}
 static Json TRS(const Transform& t){return {{"translation",V3(t.translation)},{"rotation",V4(t.rotation)},{"scale",V3(t.scale)}};}
 static Transform ReadTRS(const Json& j){Transform t;t.translation=R3(j.at("translation"));t.rotation=R4(j.at("rotation"));t.scale=R3(j.at("scale"));const auto q=XMLoadFloat4(&t.rotation);if(XMVectorGetX(XMVector4LengthSq(q))<1e-12f)throw std::runtime_error("Zero scene quaternion.");XMStoreFloat4(&t.rotation,XMQuaternionNormalize(q));return t;}
+ProjectData MakeCourierProject(){
+    ProjectData p;p.model=MakeCourierScene();
+    p.selectedClipId=p.model.clips.front().id;
+    for(const auto& b:p.model.skeleton.bones)if(b.name=="RightUpperArm")p.selectedBonePath=b.path;
+    // One framing for all four clips, including the full height of the jet jump.
+    p.cameraTarget={-.06f,1.318f,0};p.cameraYaw=.208f;p.cameraPitch=.08f;p.cameraDistance=4.06f;
+    return p;
+}
 void SaveProject(const std::filesystem::path& path,const ProjectData& project) {
-    const auto& m=project.model;std::error_code ec;
-    auto relative=std::filesystem::relative(m.source,path.parent_path(),ec);
-    Json j={{"format","lunaflow.project"},{"schema_version",1},{"model_path",ec?m.source.u8string():relative.u8string()}};
+    const auto& m=project.model;
+    // The scene is self-contained. Keep a display name without the author’s local folders.
+    Json j={{"format","lunaflow.project"},{"schema_version",1},{"model_path",m.source.filename().u8string()}};
     auto& scene=j["scene"];scene["bones"]=Json::array();scene["materials"]=Json::array();scene["meshes"]=Json::array();j["clips"]=Json::array();
     for(const auto& b:m.skeleton.bones)scene["bones"].push_back({{"name",b.name},{"path",b.path},{"parent",b.parent},{"bindLocal",TRS(b.bindLocal)}});
     for(const auto& material:m.materials){
         auto bytes=material.textureBytes;std::filesystem::path texture=material.texturePath;
-        if(bytes.empty()&&!texture.empty()&&std::filesystem::is_regular_file(texture)){
+        if(bytes.empty()&&material.textureRGBA.empty()&&!texture.empty()&&std::filesystem::is_regular_file(texture)){
             std::ifstream f(texture,std::ios::binary);bytes.assign(std::istreambuf_iterator<char>(f),{});
         }
-        const auto textureRelative=texture.empty()?texture:std::filesystem::relative(texture,path.parent_path(),ec);
-        scene["materials"].push_back({{"name",material.name},{"baseColor",V4(material.baseColor)},{"texturePath",ec?texture.u8string():textureRelative.u8string()},
+        const auto textureName=bytes.empty()&&material.textureRGBA.empty()?texture.filename().u8string():std::string{};
+        scene["materials"].push_back({{"name",material.name},{"baseColor",V4(material.baseColor)},{"texturePath",textureName},
             {"textureBytes",bytes},{"textureRGBA",material.textureRGBA},{"textureWidth",material.textureWidth},{"textureHeight",material.textureHeight}});
     }
     for(const auto& mesh:m.meshes){Json item={{"name",mesh.name},{"material",mesh.material},{"indices",mesh.indices},{"skin",Json::array()},{"vertices",Json::array()}};
@@ -47,7 +55,7 @@ ProjectData LoadProject(const std::filesystem::path& path) {
     if(std::filesystem::file_size(path)>256*1024*1024)throw std::runtime_error("Project exceeds the 256 MB JSON limit.");
     std::ifstream file(path,std::ios::binary);if(!file)throw std::runtime_error("Cannot open the project.");Json j;file>>j;
     if(j.at("format")!="lunaflow.project"||j.at("schema_version")!=1)throw std::runtime_error("Unsupported project schema.");
-    ProjectData project;auto& m=project.model;auto source=std::filesystem::u8path(j.at("model_path").get<std::string>());m.source=source.is_absolute()?source:path.parent_path()/source;
+    ProjectData project;auto& m=project.model;auto source=std::filesystem::u8path(j.at("model_path").get<std::string>());m.source=source.filename();
     const auto& scene=j.at("scene");std::set<std::string> paths;
     for(const auto& b:scene.at("bones")){
         Bone bone{b.at("name").get<std::string>(),b.at("path").get<std::string>(),b.at("parent").get<int>(),ReadTRS(b.at("bindLocal"))};
@@ -56,8 +64,17 @@ ProjectData LoadProject(const std::filesystem::path& path) {
     if(m.skeleton.bones.empty()||m.skeleton.bones.size()>10000)throw std::runtime_error("Invalid skeleton size.");EvaluatePose(m.skeleton,nullptr,0);
     for(const auto& item:scene.at("materials")){
         Material material;material.name=item.at("name").get<std::string>();material.baseColor=R4(item.at("baseColor"));
-        const auto texture=std::filesystem::u8path(item.value("texturePath",""));material.texturePath=texture.empty()?texture:(texture.is_absolute()?texture:path.parent_path()/texture);
         material.textureBytes=item.at("textureBytes").get<std::vector<uint8_t>>();material.textureRGBA=item.at("textureRGBA").get<std::vector<uint8_t>>();
+        if(material.textureBytes.empty()&&material.textureRGBA.empty()){
+            // Legacy sidecars must be local to this project. Ignore stale machine-specific paths.
+            const auto texture=std::filesystem::u8path(item.value("texturePath","")).lexically_normal();
+            if(!texture.empty()){
+                std::error_code ec;
+                if(!texture.has_root_path()&&*texture.begin()!=L".."&&texture.native().find(L':')==std::wstring::npos&&
+                   std::filesystem::is_regular_file(path.parent_path()/texture,ec))material.texturePath=path.parent_path()/texture;
+                else m.warnings.push_back("Missing external texture. Copy it next to the project or reimport the source model.");
+            }
+        }
         material.textureWidth=item.at("textureWidth").get<unsigned>();material.textureHeight=item.at("textureHeight").get<unsigned>();
         if(material.textureWidth>16384||material.textureHeight>16384||(!material.textureRGBA.empty()&&static_cast<uint64_t>(material.textureWidth)*material.textureHeight*4!=material.textureRGBA.size()))throw std::runtime_error("Invalid embedded scene texture.");m.materials.push_back(std::move(material));
     }

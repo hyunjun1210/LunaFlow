@@ -1,0 +1,47 @@
+LunaFlow   /   Start here
+Windows x64   ·   DirectX 11   ·   English and 한국어
+
+Extract the entire folder before opening LunaFlow.exe or LunaFlowDemo.exe.
+Leave its subfolders in place. You can edit offline without an account.
+Change the language in Settings > Preferences. Press Shift+F1 for the manual.
+
+Make a new gesture
+
+1. Press Space to play Signal wave. Press Space again to pause.
+2. Choose a motion in Clips. Press Ctrl+D to make a copy.
+3. Select the right hand in the scene tree. Click the timeline to choose a frame.
+4. Press W to move the hand or E to rotate it. Drag a handle to write a key.
+5. Drag across Curves to scrub. Use Ctrl+Space for Preview and Esc to return.
+6. Use Ctrl+Z to undo. In the full edition, press Ctrl+S to save a .lunaflow file.
+
+Bring it into Unity 6
+
+1. Open or create a Unity 6 project. Choose Export > Send to Unity 6 in LunaFlow.
+   In the demo choose Unity 6. Select the project root containing Assets,
+   Packages and ProjectSettings.
+2. Choose Install importer once. If there is already a package, verify it in
+   Unity's Package Manager. Existing packages are left in place.
+3. Choose Copy sample for the original Courier, or Save to Assets for your
+   current animation in the full edition. Keep the .lunaflow extension.
+4. Wait for Unity to finish compiling and importing. Drag the imported asset
+   from Project to the Hierarchy and press Play. Look for LunaFlowPlayer.
+5. Save back to the same file to refresh it. Keep Unity-only changes in a
+   Prefab Variant. Commit the embedded package with your Unity project.
+
+The importer uses a Generic rig. It does not configure a Humanoid Avatar.
+Check materials, timing and particle appearance in your target project.
+
+Editing in the demo
+
+You can open, pose and preview your own models. Only the unchanged Courier
+sample can be copied to Unity. Closing the demo discards your edits.
+Project saving, FBX, JSON, still image and edited Unity exports require
+the full edition.
+
+Need a hand?
+
+F1 lists shortcuts. Shift+F1 opens the offline manual. See Connections.md
+for optional personal API keys, local models and MCP. Provider charges may
+apply. The optional developer webcam tracker is outside this package.
+Use models and textures you have permission to use. Review effects before
+sharing a project because the original effect prompt can be saved with it.

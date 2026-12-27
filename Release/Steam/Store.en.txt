@@ -1,0 +1,36 @@
+LunaFlow
+Windows · Animation & Modeling
+
+SHORT DESCRIPTION
+
+Pose a 3D character, adjust keyframes and time particle effects. Save a .lunaflow file in your Unity 6 project to bring in the animated character. Edit offline or connect an optional assistant.
+
+ABOUT THIS SOFTWARE
+
+[b]From a pose to a playable Unity character[/b]
+
+Open the included Courier robot or drop in your own model. Try an arm raise, inspect the shoulder weights, then drag the hand to bend the elbow. Switch to Preview to watch the result without handles. Return to the same joint and camera when you are ready to make another change.
+
+[b]Save directly into Unity 6[/b]
+
+Install the included importer once per project. Save to Assets and drag the imported character into your scene. The importer builds the skinned meshes, materials, Generic clips, controller and LunaFlowPlayer. Save the same file again to update it. An FBX bundle is also available.
+
+[b]Edit a motion and its effects together[/b]
+[list]
+[*]Import FBX, glTF, GLB or OBJ. Try automatic rigging on compatible upright humanoids.
+[*]Move hands and feet with IK, inspect rotation and position curves, and drag keys on the timeline.
+[*]Duplicate and retime a clip. Attach particles to a joint and align their timing with the motion.
+[*]Use the English or Korean interface, keyboard shortcuts and offline manual.
+[/list]
+
+[b]Optional assistance[/b]
+
+Core editing works offline. Use your own supported provider key, run a compatible local model with Ollama or LM Studio, or connect an external MCP assistant. Review proposed edits before applying them. Hosted inference and external assistants may have separate costs and privacy terms. No model credits are included.
+
+[b]Try the demo[/b]
+
+Import a character, pose it and preview motion. Copy the original Courier sample into Unity to test the importer. The full edition adds saving and export of your own work.
+
+[b]Compatibility[/b]
+
+The direct importer targets Unity 6 and Generic animation. Automatic Humanoid Avatar mapping, face and finger rigging are outside its scope. Check skin weights and materials on your character. Particle appearance can differ in Unity. Unity and model hosting software are separate installations.

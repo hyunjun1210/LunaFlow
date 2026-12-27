@@ -1,0 +1,17 @@
+Subject — Optional personal AI connections in a Windows animation editor
+
+Hello Steamworks team,
+
+We are preparing LunaFlow, a paid Windows animation and rigging editor in Animation & Modeling. Both the full application and its free demo run offline. Users can pose a character, edit keyframes and use our Unity 6 importer without an account or AI service.
+
+Users may also choose to connect a provider API key that they obtained independently, a local model on their PC, or their own external MCP client. We do not supply a paid inference service, sell credits, collect provider fees, or direct users to purchase a subscription. A hosted provider could charge the user under their existing agreement.
+
+The editor accepts a limited set of structured animation and particle operations and asks the user to approve the proposed changes. Optional model-assisted help returns plain text. The MCP client can inspect the scene and propose changes only after access is enabled.
+
+Could you clarify how the Content Survey rules for paid external live generation apply to this software?
+
+1. Is a user-supplied key for an independently contracted provider permitted in this case?
+2. Are local inference or a separately configured MCP client treated differently, including a client with its own paid model?
+3. Which disclosures and safeguards are required for the full product and demo? Do you require any integration or billing changes before review?
+
+Thank you for your guidance.

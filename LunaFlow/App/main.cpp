@@ -43,7 +43,13 @@ static LRESULT WINAPI WindowProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l) {
         MONITORINFO monitor{sizeof(monitor)};GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor);
         info->ptMinTrackSize={std::min(static_cast<LONG>(900*dpi),monitor.rcWork.right-monitor.rcWork.left),std::min(static_cast<LONG>(600*dpi),monitor.rcWork.bottom-monitor.rcWork.top)};return 0;
     }
-    case WM_CLOSE: if(activeEditor){activeEditor->RequestClose();return 0;}break;
+    case WM_CLOSE:
+        if(activeEditor){
+            activeEditor->RequestClose();
+            if(minimized&&IsWindowVisible(hwnd))ShowWindow(hwnd,SW_RESTORE);
+            return 0;
+        }
+        break;
     case WM_SYSCOMMAND: if ((w&0xfff0)==SC_KEYMENU) return 0; break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
@@ -80,13 +86,17 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
         IMGUI_CHECKVERSION(); ImGui::CreateContext(); ImGuiIO& io=ImGui::GetIO(); io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
         io.IniFilename=nullptr;
         LunaFlow::ConfigureUiTheme(dpi);
-        wchar_t executable[MAX_PATH]{}; GetModuleFileNameW(nullptr,executable,MAX_PATH);
+        wchar_t executable[32768]{}; GetModuleFileNameW(nullptr,executable,32768);
         LunaFlow::LoadUiFonts(std::filesystem::path(executable).parent_path()/L"Fonts");
         win32Ready=ImGui_ImplWin32_Init(window); dxReady=ImGui_ImplDX11_Init(device.Get(),context.Get());
         if (!win32Ready || !dxReady) throw std::runtime_error("ImGui backend initialization failed.");
         auto shaders=std::filesystem::path(executable).parent_path()/L"Shaders";
-        if (!std::filesystem::exists(shaders/L"Skinned.hlsl")) shaders=std::filesystem::path(LUNAFLOW_SHADER_DIR);
-        LunaFlow::EditorApp app(window,device.Get(),context.Get(),shaders);
+#ifdef LUNAFLOW_DEMO
+        constexpr bool demo=true;
+#else
+        constexpr bool demo=false;
+#endif
+        LunaFlow::EditorApp app(window,device.Get(),context.Get(),shaders,{},demo);
         activeEditor=&app;
         int argc=0; LPWSTR* argv=CommandLineToArgvW(GetCommandLineW(),&argc);
         for (int i=1;i<argc;++i) {
@@ -104,7 +114,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show) {
             MSG msg{};
             while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); if (msg.message==WM_QUIT) quit=true; }
             if (quit) break;
-            if (minimized || (occluded && swap->Present(0,DXGI_PRESENT_TEST)==DXGI_STATUS_OCCLUDED)) { Sleep(10); continue; }
+            if (!app.Closing() && (minimized || (occluded && swap->Present(0,DXGI_PRESENT_TEST)==DXGI_STATUS_OCCLUDED))) { app.PumpMcp(); Sleep(16); continue; }
             occluded=false;
             if (resizeWidth && resizeHeight) {
                 context->OMSetRenderTargets(0,nullptr,nullptr); mainTarget.Reset();

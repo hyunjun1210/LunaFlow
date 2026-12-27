@@ -1,0 +1,28 @@
+LunaFlow 0.2.0   /   Internal draft for review
+
+REVIEWER INSTRUCTIONS
+
+Windows x64, DirectX 11. Select LunaFlow.exe for the paid build or LunaFlowDemo.exe for the demo. Keep all folders in place. No account, external model, camera, API key or network connection is required for core editing. The interface starts in English. Korean is available in Settings > Preferences.
+
+1. Press Space to watch Signal wave. Select Walk cycle and Jet jump. Check that the thruster effect only plays with the jump. Press Ctrl+Space for Preview and Esc to return.
+2. Duplicate a clip with Ctrl+D. Select a hand, press W and move it in the viewport. Scrub the timeline and inspect the curves. Ctrl+Z undoes the edit.
+3. In the full build save a .lunaflow project, reopen it, then use Export > Send to Unity 6. In the demo select Unity 6. Use a disposable Unity 6 project with Assets, Packages and ProjectSettings.
+4. Install the importer once. It adds an embedded package without replacing an existing installation. Copy sample writes the original Courier to Assets. Full users can use Save to Assets for their own scene. Allow Unity to finish compiling and importing, drag the imported asset into the Hierarchy and press Play.
+5. The demo can open custom files and preview edits. Project saving, exporting edits and saving a custom Unity asset are full features. The unchanged sample is available in both editions.
+6. Open Settings > AI connections to inspect the optional model and external MCP modes. No vendor key is bundled. Do not use private keys or incur charges to test this submission. An OpenAI-compatible local model with structured output can be used with the editor. In Assistant try “Duplicate the selected motion. Name the copy ShortWave.” Check the actual action and target in the review window. Decline to leave the scene unchanged, or approve and press Ctrl+Z to undo.
+
+DRAFT CONTENT SURVEY NOTES FOR THE PUBLISHER
+
+Verify these notes with Valve, team rights records and the final shipped build before submission. Submit the applicable answers in their respective fields. Keep these working notes separate from public store copy.
+
+Development and promotional assets
+
+AI-assisted development was used for code, documentation, localization and design work. The bundled Courier sample is built procedurally in the project with authored geometry, joints, animation and particle effects. Store renders and footage use this sample. The older development character is excluded from the distribution. Promotional videos use an AI-generated instrumental soundtrack that is not bundled as an application asset. The Unity demonstration uses a separate lit presentation scene.
+
+Live features
+
+An optional provider or local model can generate plain-text manual answers and propose animation or particle edits. A separately configured MCP client can read the active scene and propose edits. No model, usage balance or cloud credential is bundled. A user may have an independent contract with their provider. The core editor, built-in manual, rule-based particle tools and Unity integration work offline.
+
+Restrictions and limits
+
+The editor accepts a bounded plan with a fixed set of operations. It validates supported operations, references, numeric values and edit state before applying changes. Model and MCP proposals require review in the editor. No operation can run a shell command, save files or publish a project. A changed target can invalidate a proposal. The application has no public content feed or automatic sharing. These checks constrain editor actions. They do not moderate all text, guarantee the accuracy of a model or establish ownership of user inputs. External providers and user-selected local models have different safeguards. Resolve any additional content-safety and paid-service requirements with Valve before submission.

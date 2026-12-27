@@ -34,10 +34,6 @@ foreach ($item in @(
 & (Join-Path $source 'Build-LunaFlow.ps1') -ConfigureOnly
 Assert ((Read-Cache $source 'CMAKE_HOME_DIRECTORY') -ieq $source) 'Initial configuration used the wrong source path.'
 'preserve user data' | Set-Content -LiteralPath (Join-Path $source 'build\saved-project.txt') -Encoding ASCII
-$sdkCache = Join-Path $source 'build\copilot-packages\cached-sdk\1.0.0'
-New-Item -ItemType Directory -Path $sdkCache -Force | Out-Null
-'offline SDK package' | Set-Content -LiteralPath (Join-Path $sdkCache 'package.marker') -Encoding ASCII
-
 # Verify the absolute source/destination before moving the test project directory.
 $fixturePrefix = [IO.Path]::GetFullPath($fixtureRoot).TrimEnd('\') + '\'
 Assert ([IO.Path]::GetFullPath($source).StartsWith($fixturePrefix, [StringComparison]::OrdinalIgnoreCase)) 'Source escaped the fixture directory.'
@@ -52,7 +48,6 @@ Assert ((Read-Cache $relocated 'CMAKE_HOME_DIRECTORY') -ieq $relocated) 'The reg
 Assert ((Read-Cache $relocated 'CMAKE_CACHEFILE_DIR') -ieq (Join-Path $relocated 'build')) 'The regenerated cache still references the old build folder.'
 Assert ((Read-Cache $relocated 'FETCHCONTENT_SOURCE_DIR_ASSIMP') -ieq (Join-Path $relocated 'build\_deps\assimp-src')) 'Assimp sources were not recovered into the current project.'
 Assert ((Read-Cache $relocated 'FETCHCONTENT_SOURCE_DIR_JSON') -ieq (Join-Path $relocated 'build\_deps\json-src')) 'JSON sources were not recovered into the current project.'
-Assert ((Get-Content -LiteralPath (Join-Path $relocated 'build\copilot-packages\cached-sdk\1.0.0\package.marker') -Raw).Trim() -eq 'offline SDK package') 'Copilot SDK packages were not recovered for offline builds.'
 $solutions = @(Get-ChildItem -LiteralPath (Join-Path $relocated 'build') -File | Where-Object { $_.Name -in @('LunaFlow.sln', 'LunaFlow.slnx') })
 Assert ($solutions.Count -gt 0) 'The moved project has no regenerated Visual Studio solution.'
 

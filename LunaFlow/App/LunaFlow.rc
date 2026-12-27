@@ -1,4 +1,39 @@
+#include <winver.h>
 #include "Resource.h"
 
 // Application icon (16-256 px). Regenerate with Assets/Icon/GenerateIcon.py.
 IDI_LUNAFLOW ICON "../Assets/Icon/LunaFlow.ico"
+#ifdef LUNAFLOW_DEMO
+#define LF_DESCRIPTION "LunaFlow Animation Editor Demo"
+#define LF_FILENAME "LunaFlowDemo.exe"
+#elif defined(LUNAFLOW_WORKER)
+#define LF_DESCRIPTION "LunaFlow Model and MCP Connector"
+#define LF_FILENAME "LunaFlowAgent.exe"
+#else
+#define LF_DESCRIPTION "LunaFlow Animation Editor"
+#define LF_FILENAME "LunaFlow.exe"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 0,2,0,0
+ PRODUCTVERSION 0,2,0,0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", LF_DESCRIPTION
+            VALUE "FileVersion", "0.2.0"
+            VALUE "InternalName", LF_FILENAME
+            VALUE "OriginalFilename", LF_FILENAME
+            VALUE "ProductName", "LunaFlow"
+            VALUE "ProductVersion", "0.2.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

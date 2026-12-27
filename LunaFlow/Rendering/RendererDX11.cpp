@@ -366,7 +366,7 @@ void RendererDX11::Render(const ModelAsset& model,const Pose& pose,const Preview
     }
     // Shadow at each foot, fading with its height above the floor. The
     // studio overlay never writes depth over particles or wireframe views.
-    if(hasStudioColors_&&options.studio&&!options.wireframe&&camera.pitch>=0){
+    if(options.studio&&!options.wireframe&&camera.pitch>=0){
         context_->OMSetBlendState(alpha_.Get(),nullptr,0xffffffff);
         context_->OMSetDepthStencilState(effectDepthState_.Get(),0);
         std::vector<Vertex> shadows;
@@ -375,10 +375,11 @@ void RendererDX11::Render(const ModelAsset& model,const Pose& pose,const Preview
             if(RigFit::PartName(b.name)!="LeftFoot"&&RigFit::PartName(b.name)!="RightFoot")continue;
             const auto& m=pose.global[i];
             const float scale=std::max(.01f,XMVectorGetX(XMVector3Length(XMLoadFloat3(&b.bindLocal.translation)))/.294f);
-            const float lift=std::max(0.f,m._42/scale-.31f);
+            const float sole=std::clamp(.42f*XMVectorGetX(XMVector3Length(XMLoadFloat3(&b.bindLocal.translation))),.001f,scale*.31f);
+            const float lift=std::max(0.f,(m._42-sole)/scale);
             const float opacity=.56f*std::clamp(1.f-lift*1.65f,0.f,1.f);
             if(opacity<=0)continue;
-            const float radius=scale*(.43f+lift*.4f);
+            const float radius=scale*(.38f+lift*.32f);
             for(auto uv:{XMFLOAT2{0,0},XMFLOAT2{1,0},XMFLOAT2{1,1},XMFLOAT2{0,0},XMFLOAT2{1,1},XMFLOAT2{0,1}}){
                 Vertex v;v.weights[0]=1;v.uv=uv;v.color.w=opacity;
                 v.position={m._41+(uv.x*2-1)*radius,.002f*scale,m._43+(uv.y*2-1)*radius*1.4f-.105f*scale};

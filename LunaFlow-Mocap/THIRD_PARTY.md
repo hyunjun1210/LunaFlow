@@ -36,6 +36,6 @@ The official download and checksum were verified. The bundle contains `pose_dete
 
 ## Runtime behavior
 
-The worker uses Tasks `VIDEO` mode with strictly increasing capture timestamps. Synchronous model inference runs **only in a separate Python process**, not on the native UI thread. A camera read thread retains only the latest image, so slow inference skips intermediate capture frames rather than accumulating images. No segmentation output, image persistence, telemetry, application network code, LLM or Copilot Studio integration is used by this feature.
+The worker uses Tasks `VIDEO` mode with strictly increasing capture timestamps. Synchronous model inference runs **only in a separate Python process**, not on the native UI thread. A camera read thread retains only the latest image, so slow inference skips intermediate capture frames rather than accumulating images. No segmentation output, image persistence, telemetry, application network code, or external model integration is used by this feature.
 
 World landmarks are monocular estimates, not absolute position/motion-capture measurements. The implementation is intended for animation prototyping, not biometric identification, diagnosis, safety decisions or precise measurement.

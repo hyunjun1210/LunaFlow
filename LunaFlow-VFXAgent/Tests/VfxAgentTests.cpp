@@ -97,20 +97,7 @@ static void CoreTests(){
     Check(VfxAgentRequest(original,state)["conversationHistory"].empty(),"History respects the 32 KiB request budget");
     state.messages={{true,"파란 마법을 더 작게",""}};
     Check(Json::parse(VfxAgentRequest(original,state).dump())["conversationHistory"][0]["text"]==state.messages[0].text,"Korean history remains valid UTF-8");
-    const auto root=std::filesystem::current_path()/"test-output"/("vfx-settings-"+NewClipId());
-    Reject([&]{VfxAgentSettings(root);},"Missing dedicated settings cannot fall back to the animation agent");
-    const auto config=root/"LunaFlow-VFXAgent"/"settings.local.json";
-    std::filesystem::create_directories(config.parent_path());{std::ofstream file(config);file<<"{}";}
-    Check(VfxAgentSettings(root)==config,"Resolve only the dedicated agent configuration");
-    Check(!AgentSignInFree(config),"Settings without Authentication keep Microsoft sign-in");
-    const auto shared=root/"LunaFlow-VFXAgent"/"settings.public.json";
-    {std::ofstream file(shared);file<<R"({"Authentication":"None","EnvironmentId":"x","SchemaName":"y"})";}
-    Check(VfxAgentSettings(root)==shared&&AgentSignInFree(shared),"Sign-in-free public settings take priority");
-    {std::ofstream file(shared);file<<R"({"TokenEndpoint":"https://example/token"})";}
-    Check(AgentSignInFree(shared),"A public token endpoint is sign-in-free");
-    {std::ofstream file(shared);file<<"not json";}
-    Check(!AgentSignInFree(shared),"Malformed settings are not treated as sign-in-free");
-    std::filesystem::remove(shared);std::filesystem::remove(config);std::filesystem::remove(config.parent_path());std::filesystem::remove(root);
+
 }
 namespace LunaFlow {
 struct EditorAppTestAccess {
@@ -121,25 +108,25 @@ struct EditorAppTestAccess {
         auto plan=Plan(request,Json::array({
             Step("s1","create_particles","selectedBone",{{"preset","magic"}},"magic"),
             Step("s2","update_particles","magic",{{"particles",{{"rate",90}}}})}));
-        app.editPlan_.Begin(app.model_,request,plan);app.copilotRequest_=request;app.copilotActive_=true;
-        app.copilotVfx_=true;app.copilotUndoCaptured_=false;app.copilotStepTime_=0;
-        app.AddCopilotMessage(true,"Blue magic","VFX");
+        app.editPlan_.Begin(app.model_,request,plan);app.assistantRequest_=request;app.assistantActive_=true;
+        app.assistantVfx_=true;app.assistantUndoCaptured_=false;app.assistantStepTime_=0;
+        app.AddAssistantMessage(true,"Blue magic","VFX");
     }
-    static void Next(EditorApp& app){app.copilotStepTime_=0;app.PumpCopilot(.01f);}
+    static void Next(EditorApp& app){app.assistantStepTime_=0;app.PumpAssistant(.01f);}
     static size_t Effects(const EditorApp& app){return app.model_.effects.size();}
     static size_t VfxMessages(const EditorApp& app){return app.vfxAgent_.messages.size();}
     static size_t AnimationMessages(const EditorApp& app){return app.messages_.size();}
-    static bool Running(const EditorApp& app){return app.copilotActive_;}
+    static bool Running(const EditorApp& app){return app.assistantActive_;}
     static void Undo(EditorApp& app){app.Undo();}
     static int SelectedEffect(const EditorApp& app){return app.selectedEffect_;}
     static void SeedInputs(EditorApp& app){strcpy_s(app.prompt_,"animation input");strcpy_s(app.vfxAgent_.prompt.data(),app.vfxAgent_.prompt.size(),"vfx input");}
     static bool InputsPreserved(const EditorApp& app){return std::string(app.prompt_)=="animation input"&&std::string(app.vfxAgent_.prompt.data())=="vfx input";}
-    static void Stop(EditorApp& app){app.CancelCopilot();}
+    static void Stop(EditorApp& app){app.CancelAssistant();}
     static void Reset(EditorApp& app){app.UseModel(MakeDemoScene());}
     static void LongReply(EditorApp& app){
-        app.copilotVfx_=true;std::string text;
+        app.assistantVfx_=true;std::string text;
         for(int i=0;i<10000;++i)text+="한";
-        app.AddCopilotMessage(false,text,"VFX");
+        app.AddAssistantMessage(false,text,"VFX");
         const auto& message=app.vfxAgent_.messages.back().text;
         Check(message.size()<=16384&&message.find("[truncated]")!=std::string::npos,"Oversized replies are bounded and visibly marked");
         const auto request=VfxAgentRequest(Json::object(),app.vfxAgent_);
@@ -180,18 +167,19 @@ static void UiTests(){
             }
         }
         Check(EditorAppTestAccess::InputsPreserved(app),"VFX and animation inputs are separate");
+        const auto existingEffects=EditorAppTestAccess::Effects(app);
         const auto animationMessages=EditorAppTestAccess::AnimationMessages(app);
         EditorAppTestAccess::BeginVfx(app);
         EditorAppTestAccess::Workspace(app,1);EditorAppTestAccess::Next(app);
-        Check(EditorAppTestAccess::Effects(app)==1&&EditorAppTestAccess::Running(app),"VFX step executes after returning to joint editing");
+        Check(EditorAppTestAccess::Effects(app)==existingEffects+1&&EditorAppTestAccess::Running(app),"VFX step executes after returning to joint editing");
         EditorAppTestAccess::Next(app);
         Check(!EditorAppTestAccess::Running(app)&&EditorAppTestAccess::VfxMessages(app)==2,"VFX completion returns to the captured conversation");
         Check(EditorAppTestAccess::AnimationMessages(app)==animationMessages,"VFX responses never leak into animation chat");
         EditorAppTestAccess::Undo(app);
-        Check(EditorAppTestAccess::Effects(app)==0&&EditorAppTestAccess::SelectedEffect(app)==-1,"One undo restores the VFX job and clears a removed selection");
+        Check(EditorAppTestAccess::Effects(app)==existingEffects&&EditorAppTestAccess::SelectedEffect(app)==-1,"One undo restores the VFX job and clears a removed selection");
         EditorAppTestAccess::CheckSelectedContext(app);
         EditorAppTestAccess::BeginVfx(app);EditorAppTestAccess::Stop(app);EditorAppTestAccess::Next(app);
-        Check(EditorAppTestAccess::Effects(app)==0&&!EditorAppTestAccess::Running(app),"Stopping cancels pending VFX execution");
+        Check(EditorAppTestAccess::Effects(app)==existingEffects&&!EditorAppTestAccess::Running(app),"Stopping cancels pending VFX execution");
         EditorAppTestAccess::Reset(app);
         Check(EditorAppTestAccess::VfxMessages(app)==0,"New scene clears old VFX conversation");
         EditorAppTestAccess::LongReply(app);

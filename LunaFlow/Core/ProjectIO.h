@@ -9,6 +9,7 @@ struct ProjectData {
     XMFLOAT3 cameraTarget{0,1,0};
     float cameraYaw=.35f,cameraPitch=.12f,cameraDistance=4;
 };
+ProjectData MakeCourierProject();
 void SaveProject(const std::filesystem::path&,const ProjectData&);
 ProjectData LoadProject(const std::filesystem::path&);
 }
